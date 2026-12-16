@@ -68,22 +68,20 @@ module mc_core(
     // Compare instruction fields in Q. Each match follows the older
     // destination even when a stall holds D but advances X and M.
     wire stall;
-    reg ax,bx,am,bm,base_equal,off_equal,row_diff;
+    reg ax,bx,am,bm,store_dep;
+    wire row_retry;
+    reg local_replay;
     always @(posedge clk) begin
         ax<=qi[19:15]==di[11:7]; bx<=qi[24:20]==di[11:7];
         am<=stall ? ax : qi[19:15]==xd;
         bm<=stall ? bx : qi[24:20]==xd;
-        base_equal<=di[19:15]==qi[19:15];
-        off_equal<=di[8:7]==qi[21:20];
-        row_diff<={di[26:25],di[11:9]}!=qi[26:22];
+        // Predict the common store-to-load dependency in Q. Only
+        // performance depends on this approximation of the row.
+        store_dep<=di[19:15]==qi[19:15] && {di[26:25],di[11:9]}==qi[26:22];
     end
     wire dep_x=xdelay && ((uses_a && ax) || (uses_b && bx));
     wire dep_m=mdelay && ((uses_a && am) || (uses_b && bm));
-    // A store preserves its base. Equal base and low displacement
-    // bits plus different bits 6:2 imply distinct BRAM rows.
-    wire disjoint=base_equal && off_equal && row_diff;
-    // Avoid same-address block RAM read/write even with disjoint byte masks.
-    assign stall=dhit && dv && ((xv && (dep_x || (xstore && uses_mem && !disjoint))) ||
+    assign stall=dhit && dv && ((xv && (dep_x || (xstore && uses_mem && store_dep))) ||
                          (mv && dep_m));
     wire run=cmd==RUN;
     wire flush=cmd==FLUSH;
@@ -207,7 +205,10 @@ module mc_core(
             tv && td!=0 && td==rs1 ? 3 : 0;
         fb<=imm_b ? 0 : from_x_b ? (xslt ? 0 : 1) : mv && md!=0 && bm ? 2 :
             tv && td!=0 && td==rs2 ? 3 : 0;
-        xlink<=dlink; mlink<=xlink; tlink<=mlink;
+        xlink<=dlink; mlink<=xlink;
+        // Keep the previous store's link on the detection edge. Loads
+        // never use their own link. DIV and stores always update it.
+        if(!mload) tlink<=mlink;
     end
 
     // The address adder is outside the M-to-X forwarding loop.
@@ -233,6 +234,7 @@ module mc_core(
     wire [4:0] ftag=fpc[15:11];
     wire [4:0] wtag=mpc[15:11];
     reg [1:0] qstate,dstate,xstate,mstate;
+    reg qmatch,dmatch,xmatch,mmatch;
     // Check the write index from the read edge against the current PC.
     // Keep it aligned with the BRAM output even when decode stalls.
     reg [8:0] write_index;
@@ -249,6 +251,8 @@ module mc_core(
     always @(posedge clk) begin
         if(!stall) begin qstate<=same ? pq[35:34] : 2'd1; dstate<=qstate; end
         xstate<=dstate; mstate<=xstate;
+        if(!stall) begin qmatch<=same; dmatch<=qmatch; end
+        xmatch<=dmatch; mmatch<=xmatch;
     end
     // Speculative return prediction. Update as early as Q to cover leaf
     // functions returning just two instructions after a predicted call.
@@ -269,7 +273,10 @@ module mc_core(
     end
     wire [10:0] hint=ras[ras_ptr];
     wire [29:0] guess={pq[29:11],pq[33] ? hint : pq[10:0]};
-    wire train=mv && !mmiss && !mslow && (mbranch || mjump || mpred);
+    // A first not-taken branch needs no target. Preserve an unrelated
+    // taken entry until this branch is actually taken. Continue training
+    // both directions on hits and cancel any false positive on a nonbranch.
+    wire train=mv && !mmiss && !mslow && (mtaken || mpred || (mbranch && mmatch));
     wire predict=pq[35] && same;
     // Separate the tag comparison, row validity and return override.
     // No direct feedback from the synchronous BTB should require a
@@ -295,7 +302,7 @@ module mc_core(
         end
         // A precise stop clears active, so the next clock clears
         // prediction validity before any restart can reach F.
-        if(reset || !active || (mredirect && mv))
+        if(reset || !active || (mredirect && mv) || local_replay)
             pvalid<=0;
         xpred<=dpred;
         mpred<=xpred;
@@ -331,18 +338,20 @@ module mc_core(
     for(g=0;g<32;g=g+1) begin : power
         assign scale[g]=row[g/8] && column[g%8];
     end
-    reg signed [32:0] mx,my;
-    (* use_dsp="yes" *) reg signed [65:0] prod;
+    wire signed [32:0] factor_a={a[31] && (xshift ? xi[14] && xi[30] : !xi[13] || !xi[12]),a};
+    wire signed [32:0] factor_b=xshift ? {1'b0,scale} : {xi[13] ? 1'b0 : b[31],b};
+    wire [63:0] prod;
+    mc_mul multiplier(.clk(clk),.enable(xv && xmul),.a(factor_a),.b(factor_b),.prod(prod));
     reg tbadpc;
     always @(posedge clk) begin
-        if(xv && xmul) begin
-            mx<={a[31] && (xshift ? xi[14] && xi[30] : !xi[13] || !xi[12]),a};
-            my<=xshift ? {1'b0,scale} : {xi[13] ? 1'b0 : b[31],b};
-        end
         mhi<=xshift ? xi[14] && |b[4:0] : |xi[13:12];
-        prod<=mx*my;
         ms<=b; mi<=xi; mpc<=xpc; md<=xd;
-        mload<=xload; mstore<=xstore; mmul<=xmul; mmiss<=xmiss || ic_flush; mslow<=xslow;
+        // A missed I-cache row contains no usable opcode or operands.
+        // Prevent unspecified memory contents from requesting a read
+        // or canceling the pending fetch fault through the retry path.
+        mload<=xload && !xmiss && !ic_flush;
+        mstore<=xstore && !xmiss && !ic_flush;
+        mmul<=xmul; mmiss<=xmiss || ic_flush; mslow<=xslow;
         ta<=ma; ts<=ms;
         tr[31:1]<=mslt ? 31'b0 : alu_result[31:1];
         tr[0]<=mslt ? mlt : alu_result[0];
@@ -439,6 +448,12 @@ module mc_core(
         conflict<=probe_valid && probe_set==ma[11:6];
     end
     wire hit=(hit0 || hit1) && !conflict;
+    // A real collision is detected from the full physical BRAM row.
+    // Suppress that read, cancel the uncommitted load and reuse the
+    // preceding store's sequential link as the exact local restart PC.
+    // A previously mispredicted store already squashed M.
+    assign row_retry=mv && mload && tv && tstore && ma[11:2]==ta[11:2];
+    always @(posedge clk) local_replay<=!reset && row_retry && !issue_stop;
     wire drain=cmd==DRAIN && dirty;
     reg stolen;
     wire fill=cmd==DWORD;
@@ -460,7 +475,7 @@ module mc_core(
         stolen<=drain;
         // Disable both data read ports outside of loads and snoop drains.
         // Writes use independent byte enables on the other BRAM port.
-        if(drain || (mv && mload)) begin
+        if(drain || (mv && mload && !row_retry)) begin
             q0<=dc0[di_addr]; q1<=dc1[di_addr];
         end
         if(we0[0]) dc0[dw_addr][7:0]<=dw_data[7:0];
@@ -521,14 +536,15 @@ module mc_core(
             end
             xv<=dv && !stall;
             mv<=xv;
-            tv<=mv;
+            tv<=mv && !row_retry;
             if(mredirect && mv) begin
                 fpc<=mtaken ? {ma[31:1],1'b0} : fallthrough;
                 qv<=0; dv<=0; xv<=0; mv<=0;
             end
-            // A divide always takes the local assistance path. Keep
-            // unrelated load, snoop and translation checks off F's enable.
-            if(tv && tdiv && !tmiss && !irq) fpc<={tlink,2'b0};
+            if(local_replay || (tv && tdiv && !tmiss && !irq)) fpc<={tlink,2'b0};
+            if(local_replay) begin
+                qv<=0; dv<=0; xv<=0; mv<=0; tv<=0;
+            end
             if(issue_stop) begin
                 active<=0; pending<=1;
                 qv<=0; dv<=0; xv<=0; mv<=0; tv<=0;
@@ -584,6 +600,11 @@ module mc_core(
         if(div_ack && fpc!=req_pc+4) $fatal(1,"divider resume");
         if(qv && fpc!=(qpred ? {qtarget,2'b0} : qpc+4)) $fatal(1,"fetch invariant");
         if(mv && (mjump || mbranch) && !mmiss && {mlink,2'b0}!=mpc+4) $fatal(1,"link PC");
+        if(local_replay && (tv || !active)) $fatal(1,"local replay validity");
+        if(row_retry===1'bx) $fatal(1,"unresolved local replay request");
+        if(row_retry && !issue_stop && {tlink,2'b0}!=mpc) $fatal(1,"local replay PC");
+        if((|we0 || |we1) && (drain || (mv && mload && !row_retry)) && di_addr==dw_addr)
+            $fatal(1,"cache row collision");
         if(cmd==RDREG && active) $fatal(1,"GPR port conflict");
     end
 `endif

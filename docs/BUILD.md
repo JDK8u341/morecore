@@ -34,7 +34,7 @@ N=$N bash scripts/boot_sim.sh
 
 ## 生成硬件
 
-从开发板提供的 `ch32_ac880_ddr_test` 工程导入 `mig_b.prj`，脚本支持传文件路径或父目录。它只接受 SHA-256 与已验证配置一致的文件，已有文件不覆盖。该文件、Vivado 生成的 IP 和厂商原始资料不进入 Git。构建 Linux 和 RTL 仿真无需 MIG。若要检查 DSP48E1 原语模型，可将 `VIVADO_VERILOG` 设置成 Vivado 安装目录下的 `data/verilog/src` 路径并执行 `bash scripts/logic_test.sh`。
+从开发板提供的 `ch32_ac880_ddr_test` 工程导入 `mig_b.prj`，脚本支持传文件路径或父目录。它只接受 SHA-256 与已验证配置一致的文件，已有文件不覆盖。该文件、Vivado 生成的 IP 和厂商原始资料不进入 Git。构建 Linux 和 RTL 仿真无需 MIG。若要检查 DSP48E1 原语模型，可将 `VIVADO_VERILOG` 设置成 Vivado 安装目录下的 `data/verilog/src` 路径并执行 `bash scripts/logic_test.sh`。脚本同时检查加减、比较、位运算和 33 位乘法的连续输入与暂停行为。可设置 `MUL_VECTORS=500000` 进行长随机测试，另加 196 组边界组合。
 
 ```bash
 python3 scripts/import_mig.py /path/to/ch32_ac880_ddr_test

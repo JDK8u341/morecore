@@ -72,12 +72,13 @@ module mc_fpu(
     reg [63:0] a_fmt,b_fmt,c_fmt;
     reg [31:0] op_ins,op_int,raw_word;
     reg [2:0] mode;
-    reg unpacking,fused;
+    reg unpacking,fused,int_zero;
     wire a_double=ins[25] ^ (ins[6:0]==7'h53 && ins[31:27]==CONVERT);
     always @(posedge clk) begin
         unpacking<=!reset && start;
         if(start) begin
             op_ins<=ins; op_int<=integer_in; raw_word<=a[31:0];
+            int_zero<=integer_in==0;
             fused<=ins[6:0]!=7'h53;
             mode<=ins[14:12]==7 ? frm : ins[14:12];
             a_fmt<=a_double || &a[63:32] ? a : QNAN_S;
@@ -89,6 +90,12 @@ module mc_fpu(
     wire dbl=op_ins[25],in_d=!fused && fn==CONVERT ? !dbl : dbl;
     wire [2:0] f3=op_ins[14:12];
 
+    // TOINT rejects a finite magnitude >= 2^32 before rounding. Test
+    // the biased input exponent at unpack so the decode result mux
+    // does not need to wait for a signed exponent comparator.
+    reg too_large;
+    always @(posedge clk) if(unpacking)
+        too_large<=dbl ? av0[62:52]>11'd1054 : av0[30:23]>8'd158;
     reg cvt_int;
     always @(posedge clk) cvt_int<=!fused && fn==TOINT;
     wire uns=op_ins[20];
@@ -165,10 +172,21 @@ module mc_fpu(
     // are accumulating. The high product bit selects the correct order.
     reg signed [13:0] exponent_sum;
     reg below,below_inc,early_product;
+    // Prepare both possible exponent distances while the last DSP
+    // rows are summing. A normalized product can gain only one bit.
+    reg [13:0] gap0,gap1;
+    wire signed [13:0] sum_inc=exponent_sum+14'sd1;
+    wire [13:0] actual_gap=product[105] ? gap1 : gap0;
+    wire signed [13:0] product_exp=product[105] ? sum_inc : exponent_sum;
+    wire [109:0] exact_product=product[105] ? {2'b0,product,2'b0} : {1'b0,product,3'b0};
+    wire [109:0] addend={2'b0,z,55'b0};
+    wire product_smaller=product[105] ? below_inc : below;
     always @(posedge clk) begin
         exponent_sum<=ex+ey;
         below<=exponent_sum<ez;
-        below_inc<=exponent_sum+14'sd1<ez;
+        below_inc<=sum_inc<ez;
+        gap0<=exponent_sum<ez ? ez-exponent_sum : exponent_sum-ez;
+        gap1<=sum_inc<ez ? ez-sum_inc : sum_inc-ez;
     end
     wire negative_int=!uns && op_int[31];
     reg [31:0] abs_int;
@@ -190,6 +208,14 @@ module mc_fpu(
     function automatic [109:0] shr8(input [109:0] d);
         shr8={8'b0,d[109:9],|d[8:0]};
     endfunction
+    // Shift by a power of two and OR all discarded bits into bit 0.
+    // Each normal alignment step selects one of four wires per bit.
+    (* keep="yes" *) wire [1:0] stride;
+    assign stride=amount>=16 ? 3 : amount>=8 ? 2 : amount>=4 ? 1 : 0;
+    wire [109:0] by4={4'b0,other[109:5],|other[4:0]};
+    wire [109:0] by16={16'b0,other[109:17],|other[16:0]};
+    wire [109:0] shifted=stride[1] ? (stride[0] ? by16 : shr8(other)) :
+                                      (stride[0] ? by4 : shr1(other));
     // The leading bit of a normalized accumulator is bit 107.
     wire keep53=dbl || cvt_int;
     wire [52:0] retained=keep53 ? acc[107:55] : {29'b0,acc[107:84]};
@@ -210,7 +236,17 @@ module mc_fpu(
     reg nx,tiny;
     wire carry=dbl ? rounded[53] : rounded[24];
     wire normal_out=carry || (dbl ? rounded[52] : rounded[23]);
-    wire [10:0] biased=e[10:0] + (dbl ? 11'd1023 : 11'd127) + {10'b0,carry};
+    // Prepare both exponent encodings in parallel with the significand
+    // increment. PACK only selects one of them using the resulting carry.
+    reg [10:0] bias0,bias1;
+    reg above_max,at_max;
+    always @(posedge clk) if(state==ROUND_ADD) begin
+        bias0<=e[10:0]+(dbl ? 11'd1023 : 11'd127);
+        bias1<=e[10:0]+(dbl ? 11'd1024 : 11'd128);
+        above_max<=e>emax;
+        at_max<=e==emax;
+    end
+    wire [10:0] biased=carry ? bias1 : bias0;
     wire [10:0] exponent=normal_out ? biased : 11'b0;
     wire to_inf=mode==0 || mode==4 || (mode==2 && sx) || (mode==3 && !sx);
     wire int_bad=(|rounded[53:32]) || (uns ? (sx && |rounded) :
@@ -311,15 +347,17 @@ module mc_fpu(
                 end
                 FROMINT: begin
                     if(op_ins[24:21]!=0) reject();
-                    else if(op_int==0) finish(zero(0),0);
+                    else if(int_zero) finish(zero(0),0);
                     else begin
-                        sx<=negative_int; acc<={23'b0,abs_int,55'b0}; e<=52; state<=NORM;
+                        // Place the top input bit at the accumulator's
+                        // normal position and account for its weight.
+                        sx<=negative_int; acc<={2'b0,abs_int,76'b0}; e<=31; state<=NORM;
                     end
                 end
                 TOINT: begin
                     to_int<=1;
                     if(op_ins[24:21]!=0) reject();
-                    else if(na || ia || ex>31) finish({32'b0,saturation},16);
+                    else if(na || ia || too_large) finish({32'b0,saturation},16);
                     else if(za) finish(0,0);
                     else begin acc<={2'b0,x,55'b0}; e<=ex; state<=SMALL; end
                 end
@@ -358,10 +396,22 @@ module mc_fpu(
           MUL: begin
               count<=count-1;
               if(count==0) begin
-                  e<=exponent_sum+{13'b0,product[105]};
-                  zero_a<=za || zb; zero_b<=zc; swap_ab<=product[105] ? below_inc : below;
-                  acc<=product[105] ? {2'b0,product,2'b0} : {1'b0,product,3'b0};
-                  other<={2'b0,z,55'b0}; f<=ez; state<=fused ? ORDER_MOVE : NORM;
+                  // Position the larger operand in the accumulator
+                  // immediately. Keep both inputs unrounded through ADD.
+                  if(fused && (za || zb)) begin
+                      if(zc) finish(zero(sx==sy ? sx : mode==2),0);
+                      else begin acc<=addend; e<=ez; sx<=sy; state<=NORM; end
+                  end else if(!fused || zc) begin
+                      acc<=exact_product; e<=product_exp; state<=NORM;
+                  end else begin
+                      if(product_smaller) begin
+                          acc<=addend; e<=ez; sx<=sy; sy<=sx; other<=exact_product;
+                      end else begin
+                          acc<=exact_product; e<=product_exp; other<=addend;
+                      end
+                      amount<=actual_gap>=110 ? 7'd110 : actual_gap[6:0];
+                      state<=actual_gap==0 ? ADD : ALIGN;
+                  end
               end
           end
           ORDER_MOVE: begin
@@ -377,11 +427,17 @@ module mc_fpu(
               end
           end
           ALIGN: begin
-              // Continue directly after the last one- or eight-bit shift.
-              if(amount==1 || amount==8) state<=ADD;
+              if(amount==1 || amount==4 || amount==8 || amount==16) state<=ADD;
               if(amount==110) begin other<=1; state<=ADD; end
-              else if(amount>=8) begin other<=shr8(other); amount<=amount-8; end
-              else begin other<=shr1(other); amount<=amount-1; end
+              else begin
+                  other<=shifted;
+                  case(stride)
+                    3: amount<=amount-16;
+                    2: amount<=amount-8;
+                    1: amount<=amount-4;
+                    0: amount<=amount-1;
+                  endcase
+              end
           end
           ADD: begin
               {carry_low,sum[54:0]}<={1'b0,acc[54:0]}+
@@ -459,7 +515,7 @@ module mc_fpu(
               else finish({32'b0,sx ? -rounded[31:0] : rounded[31:0]},{4'b0,nx});
           end
           PACK: begin
-              if(e>emax || (e==emax && carry))
+              if(above_max || (at_max && carry))
                   finish(to_inf ? infinity(sx) : max_finite(sx),5);
               else finish(dbl ? {sx,exponent,rounded[51:0]} :
                                 {32'hffffffff,sx,exponent[7:0],rounded[22:0]},

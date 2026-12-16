@@ -118,7 +118,10 @@ module mc_hub #(parameter N=26)(
     reg [4:0] peek_h;
     reg [3:0] step;
     reg [31:0] peek_pc,peek_ins;
-    reg peek_ready,peek_valid,save_result;
+    reg peek_ready,peek_valid,save_result,finish_peek;
+    // The third FPR read is already in flight when the operation
+    // becomes eligible. Capture its result even if FP_WAIT ends now.
+    always @(posedge clk) finish_peek<=!reset && state==FP_WAIT && step==8;
     wire peek_fp_on;
     wire use_peek=peek_ready && |(winner & peek_target);
     // Requests remain stable while stopped. Classify the read-ahead
@@ -341,6 +344,7 @@ module mc_hub #(parameter N=26)(
     endtask
     always @(posedge clk) begin
         priv_start<=0; walk_start<=0; go<=0; save_result<=0;
+        if(finish_peek) f3<=fq;
         if(reset || state==PICK) peek_ready<=0;
         if(reset) begin
             ticks<=0; state<=INIT; cnt<=0; mask<='1; sleeping<=0;
@@ -555,8 +559,7 @@ module mc_hub #(parameter N=26)(
                     5: peek_ins<=result;
                     6: peek_pc<=result;
                     7: f1<=fq;
-                    8: f2<=fq;
-                    9: begin f3<=fq; peek_ready<=peek_math && peek_valid && |peek_target; end
+                    8: begin f2<=fq; peek_ready<=peek_math && peek_valid && |peek_target; end
                     default: ;
                   endcase
                   if(fp_done) begin
