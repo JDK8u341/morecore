@@ -60,9 +60,9 @@ module mc_fpu(
     output reg [63:0] value,
     output reg [4:0] flags
 );
-    localparam IDLE=0,DECODE=1,NORMAL=2,MUL=3,ORDER=4,ALIGN=5,ADD=6,ABS=7,
+    localparam IDLE=0,DECODE=1,NORMAL=2,MUL=3,ALIGN=5,ADD=6,ABS=7,
         NORM=8,SMALL=9,ROUND=10,PACK=11,DIV=12,SQRT=13,QUOT=14,
-        FINISH=15,INTPACK=16,ADD_HI=17,COMPARE=18,ABS_HI=19,WRITE_SUM=20,
+        INTPACK=16,ADD_HI=17,COMPARE=18,ABS_HI=19,WRITE_SUM=20,
         ORDER_MOVE=21,ALIGN_COUNT=22,DENORM=23,ROUND_ADD=24;
     localparam FADD=0,FSUB=1,FMUL=2,FDIV=3,SIGN=4,MINMAX=5,CONVERT=8,
         ROOT=11,CMP=20,TOINT=24,FROMINT=26,MOVEX=28,MOVEF=30;
@@ -139,6 +139,15 @@ module mc_fpu(
     wire [13:0] den_gap=target-e;
     reg [6:0] amount;
     reg zero_a,zero_b,swap_ab;
+    // Compare both possible product exponents while the four DSP rows
+    // are accumulating. The high product bit selects the correct order.
+    reg signed [13:0] exponent_sum;
+    reg below,below_inc,early_product;
+    always @(posedge clk) begin
+        exponent_sum<=ex+ey;
+        below<=exponent_sum<ez;
+        below_inc<=exponent_sum+14'sd1<ez;
+    end
     wire negative_int=!uns && op_int[31];
     reg [31:0] abs_int;
     always @(posedge clk) abs_int<=negative_int ? -op_int : op_int;
@@ -185,7 +194,8 @@ module mc_fpu(
     wire int_bad=(|rounded[53:32]) || (uns ? (sx && |rounded) :
                     (rounded[31] && (!sx || |rounded[30:0])));
     // Binary digit recurrence. Generate three extra bits plus a sticky
-    // remainder, enough for a quotient in [0.5,2) in either format.
+    // remainder. A binary32 root or quotient needs only 27 steps. All
+    // input bits of its 24-bit radicand have entered by then.
     reg [57:0] rem;
     reg [55:0] root;
     reg [111:0] rad;
@@ -200,13 +210,14 @@ module mc_fpu(
     always @(posedge clk) bad_op<=op_ins[26] || (use_round && mode>4);
     wire choose_a=nb || (!na && ((less || (za && zb && sa)) ^ f3[0]));
     task automatic finish(input [63:0] v,input [4:0] fl);
-        begin value<=v; flags<=fl; state<=FINISH; end
+        begin value<=v; flags<=fl; done<=1; state<=IDLE; end
     endtask
     task automatic reject;
-        begin illegal<=1; state<=FINISH; end
+        begin illegal<=1; done<=1; state<=IDLE; end
     endtask
     always @(posedge clk) begin
         done<=0;
+        cancelled<=state==ABS && sum==0;
         if(reset) state<=IDLE;
         else case(state)
           IDLE: if(launched) begin
@@ -217,6 +228,9 @@ module mc_fpu(
               state<=DECODE;
           end
           DECODE: begin
+              // The multiplier already sees the unpacked operands here.
+              // A renormalized operand needs all six pipeline stages.
+              early_product<=(x[52] || za) && (y[52] || zb);
               if(bad_op) reject();
               else if(fused || fn==FMUL) begin
                   if(bad_prod || na || nb || (fused && nc))
@@ -298,29 +312,26 @@ module mc_fpu(
               if(!y[52] && !zb) begin y<=y<<1; ey<=ey-1; end
               if(!z[52] && !zc) begin z<=z<<1; ez<=ez-1; end
               if((x[52] || za) && (y[52] || zb || (!fused && fn==ROOT)) && (z[52] || zc || !fused)) begin
-                  if(fused || fn==FMUL) begin count<=6; state<=MUL; end
+                  if(fused || fn==FMUL) begin count<=early_product ? 4 : 5; state<=MUL; end
                   else if(fn==FDIV) begin
-                      rem<={5'd0,x}; root<=0; count<=56; e<=ex-ey; state<=DIV;
+                      rem<={5'd0,x}; root<=0; count<=dbl ? 56 : 27; e<=ex-ey; state<=DIV;
                   end else if(fn==ROOT) begin
                       rad<=ex[0] ? {x,59'd0} : {1'b0,x,58'd0};
-                      rem<=0; root<=0; count<=56; e<=ex>>>1; state<=SQRT;
+                      rem<=0; root<=0; count<=dbl ? 56 : 27; e<=ex>>>1; state<=SQRT;
                   end else begin
                       e<=ex; f<=ey; acc<={2'b0,x,55'b0}; other<={2'b0,y,55'b0};
-                      state<=ORDER;
+                      zero_a<=za; zero_b<=zb; swap_ab<=ex<ey; state<=ORDER_MOVE;
                   end
               end
           end
           MUL: begin
               count<=count-1;
               if(count==0) begin
-                  e<=ex+ey+{13'b0,product[105]};
+                  e<=exponent_sum+{13'b0,product[105]};
+                  zero_a<=za || zb; zero_b<=zc; swap_ab<=product[105] ? below_inc : below;
                   acc<=product[105] ? {2'b0,product,2'b0} : {1'b0,product,3'b0};
-                  other<={2'b0,z,55'b0}; f<=ez; state<=fused ? ORDER : NORM;
+                  other<={2'b0,z,55'b0}; f<=ez; state<=fused ? ORDER_MOVE : NORM;
               end
-          end
-          ORDER: begin
-              zero_a<=acc==0; zero_b<=other==0; swap_ab<=e<f;
-              state<=ORDER_MOVE;
           end
           ORDER_MOVE: begin
               if(zero_a && zero_b) finish(zero(sx==sy ? sx : mode==2),0);
@@ -334,10 +345,14 @@ module mc_fpu(
               end
           end
           // Saturate the distance before it drives the wide shift muxes.
-          ALIGN_COUNT: begin amount<=gap>=110 ? 7'd110 : gap[6:0]; state<=ALIGN; end
+          ALIGN_COUNT: begin
+              amount<=gap>=110 ? 7'd110 : gap[6:0];
+              state<=gap==0 ? ADD : ALIGN;
+          end
           ALIGN: begin
-              if(amount==0) state<=ADD;
-              else if(amount==110) begin other<=1; state<=ADD; end
+              // Continue directly after the last one- or eight-bit shift.
+              if(amount==1 || amount==8) state<=ADD;
+              if(amount==110) begin other<=1; state<=ADD; end
               else if(amount>=8) begin other<=shr8(other); amount<=amount-8; end
               else begin other<=shr1(other); amount<=amount-1; end
           end
@@ -353,10 +368,9 @@ module mc_fpu(
           ABS: begin
               // Register the full-width cancellation test before it drives
               // the floating-point result mux and exception outputs.
-              cancelled<=sum==0;
               if(sum[109]) begin
                   sum[54:0]<=-sum[54:0]; carry_low<=sum[54:0]==0; sx<=!sx; state<=ABS_HI;
-              end else state<=WRITE_SUM;
+              end else begin acc<=sum; state<=NORM; end
           end
           ABS_HI: begin
               sum[109:55]<=~sum[109:55]+{54'b0,carry_low};
@@ -364,8 +378,7 @@ module mc_fpu(
           end
           WRITE_SUM: begin
               acc<=sum;
-              if(cancelled) finish(zero(mode==2),0);
-              else state<=NORM;
+              state<=NORM;
           end
           DIV: begin
               rem<=dsub[58] ? rem<<1 : {dsub[56:0],1'b0};
@@ -377,15 +390,19 @@ module mc_fpu(
               rad<=rad<<2; root<={root[54:0],!ssub[58]};
               count<=count-1; if(count==1) state<=QUOT;
           end
-          QUOT: begin acc<={2'b0,root,51'b0,|rem}; state<=NORM; end
+          QUOT: begin
+              acc<=dbl ? {2'b0,root,51'b0,|rem} : {2'b0,root[26:0],80'b0,|rem};
+              state<=NORM;
+          end
           NORM: begin
-              if(acc[108]) begin acc<=shr1(acc); e<=e+1; end
+              if(cancelled) finish(zero(mode==2),0);
+              else if(acc[108]) begin acc<=shr1(acc); e<=e+1; end
               else if(acc[107]) begin
                   // IEEE after-rounding tininess is evaluated at full
                   // precision with unbounded exponents, before denormalizing.
                   tiny<=e<emin && !(e==emin-1 && increment &&
                                         (dbl ? &retained : &retained[23:0]));
-                  state<=SMALL;
+                  state<=e>=target ? ROUND : SMALL;
               end
               else if(acc[107:100]==0) begin acc<=acc<<8; e<=e-8; end
               else begin acc<=acc<<1; e<=e-1; end
@@ -398,8 +415,8 @@ module mc_fpu(
               end
           end
           DENORM: begin
-              if(amount==0) state<=ROUND;
-              else if(amount==110) begin acc<=1; state<=ROUND; end
+              if(amount==1 || amount==8) state<=ROUND;
+              if(amount==110) begin acc<=1; state<=ROUND; end
               else if(amount>=8) begin acc<=shr8(acc); amount<=amount-8; end
               else begin acc<=shr1(acc); amount<=amount-1; end
           end
@@ -421,7 +438,6 @@ module mc_fpu(
                                 {32'hffffffff,sx,exponent[7:0],rounded[22:0]},
                           {3'b0,nx && tiny,nx});
           end
-          FINISH: begin done<=1; state<=IDLE; end
           default: state<=IDLE;
         endcase
     end

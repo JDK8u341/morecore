@@ -30,7 +30,7 @@ static uint64_t random_fp(int d){
     if(d) return rng()%3 ? rng() : edge64[i]^(rng()&1ull)<<63;
     return single(rng()%3 ? uint32_t(rng()) : edge32[i]^((rng()&1)<<31));
 }
-void check(int op,int d,int rm,uint64_t a,uint64_t b,uint64_t c,uint32_t x,int u){
+int check(int op,int d,int rm,uint64_t a,uint64_t b,uint64_t c,uint32_t x,int u){
     const uint64_t operands[3]={a,b,c};
     const bool fused=op>=32;
     uint32_t ins=fused ? (0x43+4*(op-32)) : (0x53 | op<<27);
@@ -119,6 +119,35 @@ void check(int op,int d,int rm,uint64_t a,uint64_t b,uint64_t c,uint32_t x,int u
         if(errors++<30) printf("op=%d d=%d rm=%d i=%08x a=%016lx b=%016lx c=%016lx x=%08x got=%016lx/%02x expected=%016lx/%02x\n",
             op,d,rm,ins,a,b,c,x,uint64_t(f.value),f.flags,want,softfloat_exceptionFlags);
     }
+    return n;
+}
+// Sweep precise alignment and cancellation boundaries in all rounding modes.
+// Keep these simulation-only cases separate from the board image layout.
+static void boundaries(int d) {
+    const unsigned shift=d ? 52 : 23;
+    const uint64_t one=d ? 0x3ff0000000000000ULL : single(0x3f800000);
+    const uint64_t two=one+(1ULL<<shift),three=two+(1ULL<<(shift-1));
+    const uint64_t tiny=d ? 1ULL : single(1);
+    for(int rm=0;rm<5;rm++) {
+        for(int gap=-111;gap<=111;gap++) {
+            uint64_t other=one+uint64_t(gap)*(1ULL<<shift);
+            for(int fused=32;fused<36;fused++) {
+                check(fused,d,rm,one+1,one-1,other,0,0);
+                check(fused,d,rm,two-1,two-1,other+1,0,0);
+            }
+        }
+        for(unsigned i=0;i<=shift;i++) {
+            uint64_t a=tiny+(1ULL<<i)-1;
+            check(3,d,rm,a,three,0,0,0);
+            check(11,d,rm,a,0,0,0,0);
+            check(33,d,rm,a,one+1,a,0,0);
+        }
+    }
+    int div=check(3,d,0,one,three,0,0,0);
+    int root=check(11,d,0,two,0,0,0,0);
+    int fma=check(32,d,0,one,three,one,0,0);
+    printf("binary%d start to done: 1/3 %d cycles, sqrt(2) %d, fma(1,3,1) %d\n",
+           d?64:32,div,root,fma);
 }
 static void illegal(uint32_t ins, int frm) {
     f.ins=ins; f.frm=frm; f.start=1; edge(); f.start=0;
@@ -163,6 +192,7 @@ int main(int argc,char **argv){
         illegal(base|(1u<<26),0);           // unsupported format
     }
     illegal(0xe2000053,0); illegal(0xf2000053,0); // RV64 moves
+    if(!code) { boundaries(0); boundaries(1); }
     if(code && (fclose(code) || fclose(records))) return 3;
     printf("RV32F/D tests=%d mismatches=%d longest=%d cycles\n",tests,errors,longest);
     return errors!=0;
