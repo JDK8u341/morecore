@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 import statistics
 
-from score import HEADER, HART, STAMP, check, linux, window
+from score import HEADER, HART, STAMP, TARGET_DMIPS, check, linux, window
 
 
 WORKERS = ("tick_hz", "trial", "cpus", "runs_per_cpu", "cpu", "start", "end")
@@ -79,7 +79,7 @@ def replay(folder):
         seq[tick] += 1
         check(tick in (0, 25, 100) and trial == seq[tick], "trial number")
         if tick == 0:
-            check(trial == 1 and count > 1 and hz >= 160000000, "bare-metal clock")
+            check(trial == 1 and count > 1 and hz > 160000000, "bare-metal clock")
             n = count
         else:
             check(count in (1, n) and hz == 10**9, "Linux nanosecond clock")
@@ -96,11 +96,32 @@ def replay(folder):
     return runs
 
 
+def accept(runs, tick):
+    """Judge the default Linux build on all of its full-machine trials."""
+    n, = (count for mode, count in runs if mode == 0)
+    check(tick in (25, 100) and (tick, n) in runs, "missing Linux full-machine trials")
+    values = runs[tick, n]
+    passed = sum(v >= TARGET_DMIPS for v in values)
+    mid = statistics.median(values)
+    print(f"Linux {tick} Hz x{n} at or above {TARGET_DMIPS} DMIPS: "
+          f"{passed}/{len(values)}, median {mid:.3f} DMIPS")
+    check(mid >= TARGET_DMIPS, "full-machine Linux median below target")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     default = Path(__file__).resolve().parents[1] / "docs/measurements"
     p.add_argument("folder", type=Path, nargs="?", default=default)
-    for (tick, count), items in replay(p.parse_args().folder).items():
+    p.add_argument("--accept", type=int, choices=(25, 100), metavar="HZ",
+                   help="require the selected full-machine Linux median to reach the target")
+    options = p.parse_args()
+    runs = replay(options.folder)
+    for (tick, count), items in runs.items():
         mode = f"Linux {tick} Hz" if tick else "bare"
         print(f"{mode} x{count}: {len(items)} trials, min {min(items):.3f} "
               f"median {statistics.median(items):.3f} max {max(items):.3f} DMIPS")
+    if options.accept:
+        try:
+            accept(runs, options.accept)
+        except ValueError as exc:
+            p.exit(1, f"FAIL: {exc}\n")

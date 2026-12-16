@@ -72,6 +72,23 @@ code("""
 print(mc.benchmark())
 """)
 add("""
+### 复核 2800 DMIPS 验收线
+
+以下可选测试使用当前运行的内核，无需重新加载位流。去掉最后一行的注释后会连续执行 15 轮全核测试。
+程序核对每个进程的计时和校验状态，统计最低、中位、最高分及达标轮数。按全核总分中位数判定。
+""")
+code("""
+import subprocess, sys
+retest = [sys.executable, "-u", str(mc.path / "retest.py")]
+def run_retest():
+    with subprocess.Popen(retest, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        for line in proc.stdout:
+            print(line, end="")
+        if proc.wait():
+            raise RuntimeError("请核对上方测试结果和板卡状态")
+# run_retest()
+""")
+add("""
 ### 运行自己的命令或小程序
 
 把命令写在 `mc.run()` 里。PL 系统使用 BusyBox 和 musl。编译程序请使用 RV32IMAFD、ilp32d 和静态链接，禁用 C 扩展。

@@ -13,6 +13,7 @@ import re
 import statistics
 import sys
 
+TARGET_DMIPS = 2800
 HEADER = re.compile(r"Dhrystone 2\.1 Linux RV32, (\d+) workers, (\d+) runs each")
 STAMP = re.compile(r"cpu\s+(\d+) start_ns=(\d+) end_ns=(\d+) checked")
 SCORE = re.compile(r"DHRY (PASS|SHORT) total=(\d+) elapsed_ns=(\d+) overlap_ns=(\d+) "

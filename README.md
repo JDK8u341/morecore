@@ -4,7 +4,7 @@
 
 ## 开发状态
 
-当前分支在做 28 核的整机实现和验证。此前发布验收记录的 20 核版本实测 166.67 MHz，使用 PL DDR3 启动 Linux 6.6.76，全核 Dhrystone 的 15 轮中位数为 2472.7 DMIPS（25 Hz 调度节拍）和 1636.3 DMIPS（100 Hz）。28 核使用第 3 版 GP0 协议，载入和控制程序要与同一位流配套。综合及仿真数据不计入上板成绩。
+当前硬件分支正在验证分组硬件除法。验收目标是 PL 时钟超过 160 MHz，使用 PL DDR3 启动完整的 Linux，默认配置下全核 Dhrystone 的 15 轮中位数达到 **2800 DMIPS**。已实测的 20 核方案在 166.67 MHz 下启动 Linux 6.6.76，更新软件后实测 2522.8 DMIPS（25 Hz 调度节拍）和 2065.1 DMIPS（100 Hz）。综合及仿真数据不计入上板成绩。请使用与位流配套的载入和控制程序。
 
 从 [构建说明](docs/BUILD.md) 开始。公开仓库提供源代码、测试和依赖下载脚本。Vivado IP 和厂商提供的 DDR3 MIG 工程需在本地生成或导入。运行包、构建快照和日志由本地构建生成。以下操作适用于已在目标板部署的运行包。
 
@@ -46,6 +46,13 @@ sudo bash run.sh boot
 需要关闭客体时，**只在确认是 riscv32 的 PL 控制台**执行 `poweroff -f`。控制台自动退出后，在 ARM 上执行 `sudo ./mcctl stop` 释放 PL DDR，再用 `sudo bash run.sh start` 启动。不要在 ARM 主机的 shell 中执行关机命令。默认节拍 25 Hz 有利于多核吞吐，若应用要求更细的调度节拍，可在 start 或 boot 后显式指定 100。
 
 ## 复测与开发
+
+在 ARM 终端从运行包目录执行下列命令，可直接复测已经启动的 PL Linux。先分离其他控制台。默认跑 15 轮，逐轮核对各进程时间戳，汇总全核总分的最低值、中位数、最高值和达到 2800 DMIPS 的轮数。中位数达到目标时返回 0。仅需快速查看一轮可加 `--repeat 1`。
+
+```sh
+cd ~/morecore/current
+sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python -u retest.py
+```
 
 - [编译、验证和打包](docs/BUILD.md) 包括 WSL、Vivado、裸机、原生浮点、Linux 压力和计分方法。
 - [CPU 与系统结构](docs/DESIGN.md) 说明关键实现、地址空间和当前限制。

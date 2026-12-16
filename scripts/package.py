@@ -110,6 +110,8 @@ def main():
         (tmp/"images").mkdir()
         for filename in ("run.sh","mcctl.c","load.py","guest.py","qualify.py","morecore.py","scale.py"):
             shutil.copy2(root/"board"/filename,tmp/filename)
+        for filename in ("score.py", "retest.py"):
+            shutil.copy2(root/"scripts"/filename,tmp/filename)
         for filename in ("LICENSE","NOTICE"):
             shutil.copy2(root/filename,tmp/filename)
         shutil.copy2(bit,tmp/"morecore.bit")

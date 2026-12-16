@@ -62,7 +62,10 @@ def main():
                     copy(f,src/f.relative_to(hw))
         for f in pkg.iterdir():
             if f.is_file() and f.suffix in (".py",".c",".sh"):
-                copy(f,src/"board"/f.name)
+                if f.name in ("score.py", "retest.py"):
+                    assert digest(f) == digest(root/"scripts"/f.name)
+                else:
+                    copy(f,src/"board"/f.name)
         copy(root/"board/morecore.py",src/"board/morecore.py")
         for folder in ["sw","sim"]:
             copytree(args.software/folder,src/folder)
