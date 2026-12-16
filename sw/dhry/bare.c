@@ -69,7 +69,7 @@ void worker(unsigned id){
         }
         fence();
         for(unsigned i=1;i<HARTS;i++) {
-            // medany, no relaxation. Each instance uses PC-relative data
+            // medany, no GP relaxation. Each instance uses PC-relative data
             // and a distinct stack, so the benchmark needs no TLS changes.
             volatile uint32_t *dst=(volatile uint32_t *)(0x80000000u+i*0x11000u);
             for(unsigned k=0;k<((uintptr_t)_copy_end-(uintptr_t)_start)/4;k++) dst[k]=_start[k];

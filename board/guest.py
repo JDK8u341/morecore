@@ -13,7 +13,27 @@ import shlex
 import subprocess
 import sys
 
-def execute(command, timeout=120):
+def _exchange(args, request, stream):
+    if stream is None:
+        p = subprocess.run(args, input=request, stdout=subprocess.PIPE)
+        return p.returncode, p.stdout
+    ready, payload = stream
+    # Keep the same console lock across both phases. Send nothing from
+    # the file until the guest has disabled echo and signaled readiness.
+    chunks = bytearray()
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          bufsize=0) as p:
+        p.stdin.write(request)  # one small command, shorter than PIPE_BUF
+        while ready not in chunks:
+            part = os.read(p.stdout.fileno(), 8192)
+            if not part:
+                return p.wait(), bytes(chunks)
+            chunks.extend(part)
+        tail, _ = p.communicate(payload)
+        return p.returncode, bytes(chunks) + tail
+
+
+def execute(command, timeout=120, *, _stream=None):
     if not (1 <= timeout <= 86400):
         raise ValueError("timeout must be between 1 and 86400 seconds")
     if any(ord(c)<32 or ord(c)==127 for c in command):
@@ -28,11 +48,11 @@ def execute(command, timeout=120):
         raise ValueError("Command is too long for an interactive console")
     prefix=[] if os.geteuid()==0 else ["sudo","-n"]
     tool=Path(__file__).resolve().with_name("mcctl")
-    result=subprocess.run(prefix+[str(tool),"console",str(timeout),end],
-                          input=request.encode(),stdout=subprocess.PIPE)
-    text=result.stdout.decode("utf-8",errors="replace").replace("\r","")
+    status, output = _exchange(prefix+[str(tool),"console",str(timeout),end],
+                               request.encode(), _stream)
+    text=output.decode("utf-8",errors="replace").replace("\r","")
     match=re.search(start+r"\n(.*?)\nMCSTATUS"+token+r"=(\d+)\n"+end,text,re.S)
-    if result.returncode or not match:
+    if status or not match:
         raise RuntimeError("No complete reply. Check the MoreCore console and ARM permissions. "
                            "A timeout leaves the guest command running.\n"+text[-600:])
     return int(match[2]),match[1]

@@ -4,6 +4,7 @@ Unpack the release into /home/xilinx/morecore/<name> and point current to
 that directory. Run with the PYNQ Python environment on the ARM host.
 """
 import base64
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -104,14 +105,29 @@ class MoreCore:
         work = "/tmp/mc-upload-" + secrets.token_hex(8)
         self.run(f"test ! -e {path} && mkdir -m 700 {work} && : > {work}/in")
         try:
-            for pos in range(0, len(data), 492):
-                chunk = base64.b64encode(data[pos:pos+492]).decode()
-                code, output = self._execute(f"echo {chunk} | base64 -d >> {work}/in")
+            if data:
+                # Lines are comments in case the transfer is interrupted
+                # and any remaining input reaches an interactive shell.
+                packed = gzip.compress(data, compresslevel=3, mtime=0) if len(data) > 1020 else data
+                unpack = len(packed) + 32 < len(data) * 0.90
+                payload = packed if unpack else data
+                frames = [b"#" + base64.b64encode(payload[i:i+510]) + b"\n"
+                          for i in range(0, len(payload), 510)]
+                token = secrets.token_hex(8)
+                ready = ("MCDATA" + token).encode()
+                timeout = min(86000, 90 + len(data) // 512)
+                command = (f"set -e; cd {work}; state=$(stty -g); "
+                           "trap 'stty \"$state\"' EXIT; stty -echo; "
+                           f"printf '\\nMCDATA%s\\n' {token}; "
+                           f"timeout {timeout} head -n {len(frames)} >frames; "
+                           "cut -c2- frames | base64 -d" + (" | gzip -dc" if unpack else "") + " >in")
+                code, output = self._execute(command, timeout=timeout+30,
+                                             _stream=(ready, b"".join(frames)))
                 if code:
                     raise RuntimeError(output)
             self.run(f"cd {work} && echo '{sha}  in' | sha256sum -c - && ln -T in {path}")
         finally:
-            self.run(f"rm -f {work}/in && rmdir {work}")
+            self.run(f"rm -f {work}/in {work}/frames && rmdir {work}")
         return path
 
     def get(self, name):

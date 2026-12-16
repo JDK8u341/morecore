@@ -1,5 +1,7 @@
-/* General-purpose RV32 string primitives, no assumptions about operands.
- * The aligned fast path never crosses a page with a single load. */
+/* SPDX-License-Identifier: Apache-2.0
+ * RV32 little-endian string comparison. The word path only inspects
+ * aligned words and checks for termination before the next load.
+ * This keeps each access inside the input's mapped page. */
 .text
 .p2align 2
 .globl strcmp
@@ -7,29 +9,79 @@
 strcmp:
     or t0,a0,a1
     andi t0,t0,3
-    bnez t0,2f
+    bnez t0,.Lbyte
+.Laligned:
     li t3,0x01010101
     li t4,0x80808080
-1:  lw t0,0(a0)
-    lw t1,0(a1)
-    sub t2,t0,t3
-    bne t0,t1,2f
-    not t0,t0
-    and t2,t2,t0
-    and t2,t2,t4
+.Lword:
+    .set .Lo,0
+    .rept 8
+    lw t0,0(a0)
+    lw t1,.Lo(a1)
     addi a0,a0,4
-    addi a1,a1,4
-    beqz t2,1b
+    sub t2,t0,t3
+    not t5,t0
+    and t2,t2,t5
+    and t2,t2,t4
+    bne t0,t1,.Llast
+    bnez t2,.Lequal
+    .set .Lo,.Lo+4
+    .endr
+    addi a1,a1,(8*4)
+    j .Lword
+.Llast:
+    /* t2 has at least one bit set at the first different byte
+     * or zero byte. A borrow can mark later bytes as well. */
+    xor t5,t0,t1
+    or t2,t2,t5
+    slli t6,t2,16
+    andi t4,t2,255
+    li t3,0xff0000
+    bnez t4,.Llow
+    bnez t6,.Lsecond
+    and t3,t2,t3
+    beqz t3,.Lhigh
+    srli t0,t0,16
+    srli t1,t1,16
+    j .Llow
+.Lsecond:
+    srli t0,t0,8
+    srli t1,t1,8
+    j .Llow
+.Lhigh:
+    srli t0,t0,24
+    srli t1,t1,24
+.Llow:
+    andi t0,t0,255
+    andi t1,t1,255
+.Lresult:
+    sub a0,t0,t1
+    ret
+.Lequal:
     li a0,0
     ret
-2:  lbu t0,0(a0)
+.Lbyte:
+    xor t2,a0,a1
+    andi t2,t2,3
+    bnez t2,.Lunaligned
+.Lpeel:
+    lbu t0,0(a0)
     lbu t1,0(a1)
     addi a0,a0,1
     addi a1,a1,1
-    bne t0,t1,3f
-    bnez t0,2b
-3:  sub a0,t0,t1
-    ret
+    bne t0,t1,.Lresult
+    beqz t0,.Lequal
+    andi t2,a0,3
+    bnez t2,.Lpeel
+    j .Laligned
+.Lunaligned:
+    lbu t0,0(a0)
+    lbu t1,0(a1)
+    addi a0,a0,1
+    addi a1,a1,1
+    bne t0,t1,.Lresult
+    bnez t0,.Lunaligned
+    j .Lequal
 .size strcmp,.-strcmp
 .globl strcpy
 .type strcpy,@function

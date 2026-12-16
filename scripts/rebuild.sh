@@ -17,6 +17,7 @@ TICK_HZ=25 bash scripts/kernel.sh
 bash scripts/musl.sh
 bash scripts/busybox.sh
 bash scripts/bench.sh
+bash scripts/string_test.sh
 bash scripts/checks.sh
 python3 scripts/images.py "$N"
 if [ "${SIM:-1}" = 1 ]; then

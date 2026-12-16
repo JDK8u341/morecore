@@ -30,7 +30,7 @@ N=$N bash scripts/boot_sim.sh
 
 完整启动仿真用 Verilator 运行 CPU、缓存和 Linux。外部内存采用按整行应答的同步模型。另用 Icarus Verilog 的 `bash scripts/bridge_test.sh` 检查 GP0 分页、异步时钟、MIG 用户口的命令与写数据独立背压、脏行逐字回写与读回、双核启动、读突发结束标志缺失时的错误报告。可在设置 `VIVADO_VERILOG` 后用 `SIM_DSP=1 bash scripts/bridge_test.sh` 覆盖 DSP48E1 原语。使用 `bash scripts/ui_proof.sh` 运行 Yosys 时序归纳证明。模型允许两个通道分别停顿，假定每个已接受的读命令按序返回一拍数据。另有读写均完成的覆盖测试。真实 MIG、布线和物理存储须在板上复测。
 
-运行 `source scripts/env.sh` 后，可用 `"$B/bin/mc-gcc" -O2 hello.c -o hello` 交叉编译独立程序。工具会选择 RV32IMAFD、ilp32d 和静态 musl。用 `qemu-riscv32 ./hello` 做基本软件检查，再通过 Notebook 的 `mc.put()` 传入 PL 内存，例如 `mc.put(open('hello','rb').read(), 'hello')` 和 `print(mc.run('chmod 755 /tmp/hello && /tmp/hello'))`。该路径适合小程序。传入较大程序可在 `scripts/images.py` 的文件列表中添加文件，再重建 initramfs 和 DTB。
+运行 `source scripts/env.sh` 后，可用 `"$B/bin/mc-gcc" -O2 hello.c -o hello` 交叉编译独立程序。工具会选择 RV32IMAFD、ilp32d 和静态 musl。用 `qemu-riscv32 ./hello` 做基本软件检查，再通过 Notebook 的 `mc.put()` 传入 PL 内存，例如 `mc.put(open('hello','rb').read(), 'hello')` 和 `print(mc.run('chmod 755 /tmp/hello && /tmp/hello'))`。上传时，ARM 先等待 PL 终端关闭回显，再流式发送 Base64 数据。可压缩的文件会自动使用 gzip。PL 核对解压后内容的 SHA-256，再通过硬链接创建目标文件，已有文件不会被替换。该路径适合小程序。传入较大程序可在 `scripts/images.py` 的文件列表中添加文件，再重建 initramfs 和 DTB。
 
 ## 生成硬件
 
@@ -95,12 +95,14 @@ python3 scripts/fdscore.py "$b-verify.log"
 
 当运行包、实现报告、两种节拍和裸机日志齐备时，执行 `python3 scripts/results.py retest --publish`。脚本核对固件 SHA-256 和完整验收记录，生成本地 `docs/RESULTS.md` 与 `docs/measurements/` 下的两张纯数字表。发布这些表后可在任意机器上用 `python3 scripts/evidence.py` 复算全部轮次，无需 Vivado 或开发板。
 
-脚本检查每个进程的 CPU 编号、最终校验、共同运行区间和时长。每个进程的计时必须至少两秒，所有处理器必须有共同重叠区间。Linux 用 CLOCK_MONOTONIC_RAW，ARM 同时记录外部时间。裸机按 PL 周期计数并用 ARM 实测频率换算。禁用 LTO、函数内联和跨过程常量传播，保留常规字符串函数与独立编译单元。多核分数使用完整的墙钟跨度，单线程、裸机和 Linux 结果分列。基准程序显示到小数点后三位时截断，脚本依据原始时间戳复算并四舍五入。
+脚本检查每个进程的 CPU 编号、最终校验、共同运行区间和时长。每个进程的计时必须至少两秒，所有处理器必须有共同重叠区间。Linux 用 CLOCK_MONOTONIC_RAW，ARM 同时记录外部时间。裸机按 PL 周期计数并用 ARM 实测频率换算。禁用 LTO、函数内联和跨过程常量传播，保留常规字符串函数与独立编译单元。链接时启用 RISC-V 松弛优化，裸机镜像关闭对全局指针 gp 的松弛，以支持每核独立搬移。通用 strcmp 在两个指针同时对齐时逐字比较，循环展开八次，每次读完一个字就检查结束符。用 `bash scripts/string_test.sh` 在 QEMU 下检查不同长度、对齐方式、字节值和保护页边界。多核分数使用完整的墙钟跨度，单线程、裸机和 Linux 结果分列。基准程序显示到小数点后三位时截断，脚本依据原始时间戳复算并四舍五入。
 
 乘法微基准每个 hart 做 2,048,000 轮，每轮 256 条 MUL，八条独立依赖链。程序用 Python 大整数预先计算结果，并在所有 hart 结束后逐一核对。另用 11,556 对输入测试乘法高低半部及除法、取余，用 320 个操作数各测 32 种移位量和六种指令。浮点向量由 `scripts/fpboard.sh` 生成，含 SoftFloat 预期结果和五位异常标志。板上加载的是原生浮点操作码、输入数据及预期值，每个 hart 从不同的记录开始，走到表尾后绕回表头，把全部用例各执行一遍。每次都检查结果位、舍入模式和五位异常标志，覆盖不同核心同时使用不同精度和舍入模式的情况。架构仿真额外测试保留编码的拒绝行为。
 
 
 `scripts/pipecheck.sh` 把同一段与地址无关的机器码送到 QEMU 和每个硬件核心。默认包含 64 个混合指令块，每块重复 16 次，使用连续读写同一寄存器、字节及半字存取、乘除法、分支和立即消费链接寄存器的跳转。每块额外构造两个不同基址寄存器指向同一字、部分字节改写后立即读取，以及两个相距一页的地址映射到同一 BRAM 行的情况。最终每核与 QEMU 比较 16 KiB 快照。可通过 `PIPE_SEED` 指定其他随机种子。
+
+`scripts/alias.sh` 先检查 Sv32 页表映射、读写权限变化和重映射，再将一段机器码写入两页，通过 `fence.i` 同步指令。在虚拟地址 `0x9ffffff0` 和 `0xa0000000` 之间双向分支 1024 次，并核对寄存器值和返回地址。
 
 `scripts/returns.sh` 先在关中断状态下让每核测量 256 个固定长度窗口。每个窗口跨过 260 条指令，另有 5 条循环指令。265 与 256 互质，因而覆盖 instret 低字节的每个起始值。窗口包含硬件乘除、访存、原子操作、栅栏和 CSR 读取。每个窗口的计数差都必须严格等于 260。
 

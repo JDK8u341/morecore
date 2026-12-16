@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Two 128 KiB-separated VAs alias the same L1 DTLB index. The test
 // exercises RW upgrades, alternating loads/stores, PTE A/D updates and a
 // subsequent remap. The data lines use different cache indices.
@@ -67,6 +68,37 @@ _start:
     lw t0,64(s2)
     li t1,8194
     bne t0,t1,bad
+    // Branch across a 512 MiB region boundary in both directions.
+    // First write executable bytes into two distinct, cached pages.
+    li t0,0x80010a00
+    li t1,0x20004801
+    sw t1,-4(t0)         // 0x9fc00000 root table slot
+    li t1,0x20004c01
+    sw t1,0(t0)          // 0xa0000000 root table slot
+    li t0,0x80013000
+    li t1,0x2000c0cb
+    sw t1,-4(t0)         // 0x9ffff000 -> 0x80030000
+    li t1,0x2000c4cb
+    sw t1,0(t0)          // 0xa0000000 -> 0x80031000
+    sfence.vma
+    li t0,0x80030ff0
+    la t1,cross_lo
+    la t2,cross_end
+6:  lw t3,0(t1)
+    sw t3,0(t0)
+    addi t0,t0,4
+    addi t1,t1,4
+    bltu t1,t2,6b
+    fence.i
+    li s7,1024
+    li s8,0
+    li t0,0x9ffffff0
+    jalr ra,0(t0)
+    bnez s7,bad
+    li t1,3072
+    bne s8,t1,bad
+    la s0,branch_ok
+    call print
     la s0,pass
     call print
     li s4,8
@@ -97,7 +129,24 @@ print:
     addi s0,s0,1
     j 4b
 5:  ret
+// Copied intact to 0x9ffffff0. Keep the second half at +16.
+.option push
+.option norvc
+.option norelax
+cross_lo:
+    addi s8,s8,1
+    beq zero,zero,cross_hi
+    li s7,-1
+    ret
+cross_hi:
+    addi s8,s8,2
+    addi s7,s7,-1
+    bnez s7,cross_lo
+    ret
+cross_end:
+.option pop
 .section .rodata
+branch_ok: .asciz "SV32 EXEC PASS 1024 cross-region loops\n"
 pass: .asciz "SV32 ALIAS PASS loops=4096 cycles=0x"
 fail: .asciz "SV32 ALIAS FAIL\n"
 newline: .asciz "\n"

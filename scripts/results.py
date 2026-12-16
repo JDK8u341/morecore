@@ -35,6 +35,8 @@ def report(name):
     for tag in ("DDR FULL PASS","M SMP PASS","ISA PASS","RV32M ALL PASS","SHIFTS ALL PASS",
                 "MULRATE PASS","SV32 ALIAS PASS","DHRY PASS"):
         check(tag in v and "FAIL" not in v,tag)
+    if b"SV32 EXEC PASS" in (pkg/"images/alias.bin").read_bytes():
+        check("SV32 EXEC PASS 1024 cross-region loops" in v,"cross-region execution")
     if (pkg/"images"/f"pipe-{n}.bin").exists():
         check("PIPE QEMU ALL PASS" in v,"mixed instruction stream")
     if (pkg/"images"/f"recall-{n}.bin").exists():
