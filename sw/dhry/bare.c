@@ -4,6 +4,8 @@
 extern int errors;
 #ifdef MULRATE
 int mulrate(unsigned id);
+#elif defined FDRATE
+int fdrate(unsigned id);
 #endif
 extern const uint32_t _start[],_copy_end[];
 struct record_time {
@@ -56,6 +58,8 @@ void worker(unsigned id){
     if(!id) {
 #ifdef MULRATE
         emit("RV32M MUL independent throughput\n");
+#elif defined FDRATE
+        emit("RV32FD mixed FMADD.S and FMADD.D\n");
 #else
         emit("Dhrystone 2.1 bare\n");
 #endif
@@ -77,6 +81,8 @@ void worker(unsigned id){
     }
 #ifdef MULRATE
     int rc=mulrate(id);
+#elif defined FDRATE
+    int rc=fdrate(id);
 #else
     int rc=dhry(RUNS);
 #endif
@@ -97,6 +103,9 @@ void worker(unsigned id){
 #ifdef MULRATE
     emit(rc?"MULRATE FAIL":"MULRATE PASS");
     emit(" products=0x");hex((uint64_t)RUNS*HARTS*256);
+#elif defined FDRATE
+    emit(rc?"FDRATE FAIL":"FDRATE PASS");
+    emit(" fmadd=0x");hex((uint64_t)RUNS*HARTS*128);
 #else
     emit(rc?"DHRY FAIL":"DHRY PASS");
     emit(" iterations=0x");hex((uint64_t)RUNS*HARTS);

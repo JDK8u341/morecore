@@ -11,6 +11,7 @@ import subprocess
 from implementation import implementation
 from score import linux, bare, check
 from mulscore import measure
+from fdscore import measure as measure_fpu
 
 root=Path(__file__).resolve().parents[1]
 
@@ -70,6 +71,9 @@ def report(name):
     temp=list(map(float,re.findall(r"XADC sample ([.\d]+) degC","\n".join(logs))))
     values={"name":name,"n":n,"run":run,"mhz":clock,"bare":raw[0][-1],"rate":rate,
             "linux":rows,"max_temp_sample":max(temp,default=None),"hardware":info}
+    if (pkg/"images"/f"fdrate-{n}-4096.bin").is_file():
+        values["fma"]=measure_fpu(v,n)
+    values["recall"]="RECALL ALL PASS" in v
     return values
 
 def render(v):
@@ -102,6 +106,12 @@ def render(v):
         f"- [DDR 与裸机](../reports/board/{name}-verify.log) · [100 Hz](../reports/board/{name}-h100.log) · [25 Hz](../reports/board/{name}-h25.log)",
         f"- [100 Hz 逐轮表](../reports/board/{name}-h100.csv) · [25 Hz 逐轮表](../reports/board/{name}-h25.csv)","",
         f"位流 SHA-256 为 `{info['bitstream_sha256']}`。",""])
+    pos=lines.index("## 核验文件")-1
+    if v.get("recall"):
+        lines.insert(pos,"- 64 轮同组脏行交叉读写通过。先后核对本核写入的数据和其他核心持有的数据。")
+    if "fma" in v:
+        f=v["fma"]
+        lines.insert(pos,f"- {n} 核共享一个硬件浮点单元。混合执行 {f['instructions']:,} 条融合乘加，单、双精度各半，全机 {f['mixed_mflops']:.2f} MFLOPS。一次乘加按两次浮点运算计。")
     return "\n".join(lines)
 
 if __name__=="__main__":

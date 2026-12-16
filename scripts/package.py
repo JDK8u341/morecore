@@ -102,7 +102,7 @@ def main():
         for filename in [f"mc{n}.dtb",f"mc{n}.dts","Image32","Image32-25","initramfs.cpio.gz",
                          "linux32.config","linux32-25.config","busybox.config",f"smoke{n}.bin",
                          "alias.bin","isa.bin","mcheck.bin",f"mcheck-{n}.bin",f"shifts-{n}.bin",f"pipe-{n}.bin",
-                         f"recall-{n}.bin",
+                         f"recall-{n}.bin",f"fdrate-{n}-4096.bin",
                          f"mulrate-{n}-2048000.bin",f"fpboard-{n}-2000.bin",f"dhry-{n}-3000000.bin"]:
             shutil.copy2(args.images/filename,tmp/"images"/filename.replace("Image32","Image"))
         manifest="".join(f"{digest(item)}  {item.relative_to(tmp).as_posix()}\n"

@@ -89,3 +89,5 @@ python3 scripts/mulscore.py "$b-verify.log"
 `scripts/recall.sh` 检查同组缓存行的回写。每个 hart 写两条相距 128 KiB 的行，随后偶数核、奇数核依次交叉读回，所有核心再检查自己的数据。64 轮中每轮更换数据，每行完整验证 16 个字。这个测试会同时触发本核脏行换出和远端脏行回收，并让多条地址竞争同一 L2 位置。
 
 可在已编译仿真器后执行 `N=2 LATENCY=4 LATENCY_SPREAD=128 LATENCY_SEED=37 bash scripts/recall.sh`。此例对每次外部存储请求施加 4 到 131 周期的延迟，使用确定性伪随机序列。多核仿真会检查至少出现一次本地与远端两条脏行同时需要回写的情况。设置 `LATENCY_SPREAD=0` 使用固定延迟。
+
+`scripts/fdrate.sh` 构建单独的浮点吞吐测试。每核执行 4096 轮，每轮 64 条 FMADD.S 和 64 条 FMADD.D，分成八条独立累加链。每核核对全部结果和异常标志。用 `python3 scripts/fdscore.py reports/board/<name>-verify.log` 检查所有核心的计时区间和实际指令总数。每条融合乘加按两次浮点运算计算，报告全机混合精度 MFLOPS。该结果受共享浮点单元和请求仲裁限制，独立于 Dhrystone 分数。
