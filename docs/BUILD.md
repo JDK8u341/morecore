@@ -32,6 +32,8 @@ N=$N bash scripts/boot_sim.sh
 
 `bash scripts/logic_test.sh` 验证 ALU、33 位整数乘法和 53 位浮点尾数乘法。指定 `VIVADO_VERILOG` 为 Vivado 的 `data/verilog/src` 目录后，同时测试 DSP48E1 原语与行为模型。`MUL_VECTORS` 与 `FP_PRODUCT_VECTORS` 分别设置随机输入数量。
 
+`bash scripts/div_test.sh` 先让八个请求端竞争一个整数除法器，随机暂停接收，核对每个结果和对应的请求端。设置相同的 `VIVADO_VERILOG` 后会用 DSP48E1 原语模型重复测试。最后用 Verilator 将有符号和无符号除法、余数、溢出和除零结果逐条与软件参考值比对。
+
 `bash scripts/valid_proof.sh` 用 Yosys 验证每核取指缓存及数据 TLB 的有效位。归纳证明假定复位从清空开始，清空期间不写新标记，允许随时重新清空。整机仿真同时检查写入时序与一个 64 位参考向量。独立的 `sim/valid_tb.sv` 对两种读口进行一百万组比较。
 
 运行 `source scripts/env.sh` 后，可用 `"$B/bin/mc-gcc" -O2 hello.c -o hello` 交叉编译独立程序。工具会选择 RV32IMAFD、ilp32d 和静态 musl。用 `qemu-riscv32 ./hello` 做基本软件检查，再通过 Notebook 的 `mc.put()` 传入 PL 内存，例如 `mc.put(open('hello','rb').read(), 'hello')` 和 `print(mc.run('chmod 755 /tmp/hello && /tmp/hello'))`。上传时，ARM 先等待 PL 终端关闭回显，再流式发送 Base64 数据。可压缩的文件会自动使用 gzip。PL 核对解压后内容的 SHA-256，再通过硬链接创建目标文件，已有文件不会被替换。该路径适合小程序。传入较大程序可在 `scripts/images.py` 的文件列表中添加文件，再重建 initramfs 和 DTB。
@@ -77,17 +79,28 @@ bash release/retest/run.sh verify
 
 ```bash
 cd ~/morecore/retest
-set -o pipefail
+set -eo pipefail
 sudo bash run.sh load
-sudo bash run.sh test | tee verify.log
-sudo python3 -u qualify.py --tick 100 --repeat 15 --stress --single | tee linux100.log
+sha256sum morecore.bit | tee retest-verify.log
+sudo bash run.sh test | tee -a retest-verify.log
+sudo python3 -u qualify.py --tick 25 --repeat 15 --stress --single | tee retest-h25.log
 ```
 
-测试完成后 PL Linux 保持运行。通过 `sudo python3 guest.py 'uname -a'` 执行单条命令，或用 `sudo ./mcctl console` 连接。需要再测 25 Hz 时，先在 PL 内正常关机，待 ARM 控制台退出后 `sudo ./mcctl stop`，接着运行 `sudo python3 -u qualify.py --tick 25 --repeat 15 --single | tee linux25.log`。
+测试完成后 PL Linux 保持运行。通过 `sudo python3 guest.py 'uname -a'` 执行单条命令，或用 `sudo ./mcctl console` 连接。测 100 Hz 时，先在 PL 内正常关机，待 ARM 控制台退出后在 ARM 上执行 `sudo ./mcctl stop`，接着运行 `sudo python3 -u qualify.py --tick 100 --repeat 15 --stress --single | tee retest-h100.log`。将这三份日志复制到电脑项目的 `reports/board/`。
 
 `--stress` 运行 `handoff 4096`，每个处理器绑定一个线程。每轮每核写入四个缓存行，在另一条缓存行上发布序号，接收核逐字核验后确认。下一轮更换接收核，让每个核心都向其余所有核心发送消息。各线程缓冲区相距 4 KiB，在私有数据缓存中使用相同组索引。发布使用 release 语义，接收使用 acquire 语义，校验数值取决于源核、轮次与字偏移。
 
 `--stress` 还包含 30 秒的 `clockcheck`。每个核心上的工作进程反复读取本线程和相邻进程的 CPU 时间、原始单调时钟与 RV32 的 `rdtimeh/rdtime`。测试检查读数单调性、CPU 绑定和经过时间，要求每核都观察到硬件时钟低 32 位回绕。在 PL 上可用 `clockcheck 30` 单独执行。程序从运行中设备树读取时基。第二个参数可指定预期 Hz，数值不同则立即报错。物理频率另外用 ARM 单调时钟和 PL 周期计数器交叉测量。
+
+## 在运行中复测
+
+ARM 上的 `retest.py` 连接已经运行的 PL Linux，不装载位流或重启系统。先分离其他控制台并停止占用 PL 的任务。程序检查位流、在线掩码与实测时钟，打印内核版本及启动参数，验证每轮的校验结果、计时和重叠区间。以下命令会保存每个进程的时间戳。把日志传回电脑后可用 `python3 scripts/score.py retest-live.log` 独立复核。
+
+```bash
+cd ~/morecore/current
+set -o pipefail
+sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python -u retest.py --raw | tee retest-live.log
+```
 
 ## 观察多核扩展
 
@@ -117,7 +130,13 @@ python3 scripts/mulscore.py "$b-verify.log"
 python3 scripts/fdscore.py "$b-verify.log"
 ```
 
-当运行包、实现报告、两种节拍和裸机日志齐备时，执行 `python3 scripts/results.py retest --publish`。脚本核对固件 SHA-256 和完整验收记录，生成本地 `docs/RESULTS.md` 与 `docs/measurements/` 下的两张纯数字表。发布这些表后可在任意机器上用 `python3 scripts/evidence.py` 复算全部轮次，无需 Vivado 或开发板。
+上述 `--require 1027` 逐轮对照 STM32H743II 的公开参考值。项目验收另按默认节拍下全核 Linux 的总分中位数判定，目标为 **2800 DMIPS**。裸机、单进程和另一个节拍的成绩分别统计。保留每轮结果，同时报告达到目标的轮数。
+
+当运行包、实现报告、两种节拍和裸机日志齐备时，执行 `python3 scripts/results.py retest --publish`。脚本核对固件 SHA-256 和完整验收记录，按每轮每个 CPU 的起止时间复算，确认默认节拍达标后才更新 `docs/RESULTS.md` 和 `docs/measurements/` 内的两张数字表。任何机器都可用 Python 3 复核这些表，无需 Vivado 或开发板。
+
+```bash
+python3 scripts/evidence.py --accept 25
+```
 
 脚本检查每个进程的 CPU 编号、最终校验、共同运行区间和时长。每个进程的计时必须至少两秒，所有处理器必须有共同重叠区间。Linux 用 CLOCK_MONOTONIC_RAW，ARM 同时记录外部时间。裸机按 PL 周期计数并用 ARM 实测频率换算。禁用 LTO、函数内联和跨过程常量传播，保留常规字符串函数与独立编译单元。链接时启用 RISC-V 松弛优化，裸机镜像关闭对全局指针 gp 的松弛，以支持每核独立搬移。通用 strcmp 在两个指针同时对齐时逐字比较，循环展开八次，每次读完一个字就检查结束符。用 `bash scripts/string_test.sh` 在 QEMU 下检查不同长度、对齐方式、字节值和保护页边界。多核分数使用完整的墙钟跨度，单线程、裸机和 Linux 结果分列。基准程序显示到小数点后三位时截断，脚本依据原始时间戳复算并四舍五入。
 

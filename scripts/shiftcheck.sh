@@ -3,7 +3,7 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$B"
-N=${N:-28}
+N=${N:-26}
 [[ $N =~ ^[0-9]+$ && $N -ge 1 && $N -le 32 ]]
 python3 - <<'PY'
 import random,struct

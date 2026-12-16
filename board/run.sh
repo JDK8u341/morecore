@@ -42,7 +42,7 @@ if [[ "$cmd" == load || "$cmd" == boot ]]; then
     sudo env XILINX_XRT=/usr "$py" load.py morecore.bit
     info=$(sudo ./mcctl status)
     echo "$info"
-    id=$(printf 'ID=4d4303%02x' "$(cat CORES)")
+    id=$(printf 'ID=4d4302%02x' "$(cat CORES)")
     [[ "$info" == "$id "* ]] || { echo 'Wrong hart count' >&2; exit 4; }
     sudo ./mcctl ddrtest
     if [[ "$cmd" == load ]]; then exit 0; fi

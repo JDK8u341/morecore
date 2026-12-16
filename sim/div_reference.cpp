@@ -25,10 +25,13 @@ static void run(uint32_t a,uint32_t b,unsigned op) {
     int64_t x=(op&1) ? int64_t(a) : int64_t(int32_t(a));
     int64_t y=(op&1) ? int64_t(b) : int64_t(int32_t(b));
     uint32_t ref=y ? uint32_t(op&2 ? x%y : x/y) : (op&2 ? a : UINT32_MAX);
-    d.a=a; d.b=b; d.op=op; d.start=1; step();
+    d.upper=(cases^(cases>>2)^(cases>>6))&1;
+    d.a=d.upper ? ~a : a; d.b=d.upper ? ~b : b;
+    d.a_hi=d.upper ? a : ~a; d.b_hi=d.upper ? b : ~b;
+    d.op=op; d.start=1; step();
     d.start=0;
     // The caller may immediately reuse the input operands.
-    d.a=~a; d.b=~b; d.op=op^3;
+    d.upper^=1; d.a_hi=~a; d.b_hi=~b; d.a=~a; d.b=~b; d.op=op^3;
     unsigned wait=0;
     while(!d.done && wait<36) { step(); ++wait; }
     if(!d.done || d.result!=ref || !wait) {

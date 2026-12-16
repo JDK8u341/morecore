@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
-N=${N:-28}
+N=${N:-26}
 RUNS=${RUNS:-2000000}
 mkdir -p "$B/bench"
 cd "$B/bench"

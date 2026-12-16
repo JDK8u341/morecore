@@ -41,7 +41,7 @@ if config.is_file():
 hz = int(os.environ.get("CORE_HZ",defaults.get("CORE_HZ",166666667)))
 dcache = int(os.environ.get("DCACHE_SIZE",8192))
 icache = int(os.environ.get("ICACHE_SIZE",4096))
-for n in map(int,sys.argv[1:] or (os.environ.get("N",defaults.get("N",28)),)):
+for n in map(int,sys.argv[1:] or (os.environ.get("N",defaults.get("N",26)),)):
     assert 1 <= n <= 32
     nodes = []
     for h in range(n):

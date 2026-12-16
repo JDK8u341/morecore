@@ -1,7 +1,7 @@
 // Ordered service engine for precise exceptions, page walks, cache misses
 // and shared execution units. Independent integer pipelines never use this
 // path for an ordinary arithmetic, branch, or cache-hit load/store.
-module mc_hub #(parameter N=28)(
+module mc_hub #(parameter N=26)(
     input wire clk,reset,init_done,
     input wire [31:0] entry,
     input wire [N-1:0] pending,

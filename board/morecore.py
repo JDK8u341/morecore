@@ -46,7 +46,7 @@ class MoreCore:
         if not self._active():
             raise RuntimeError("Load this MoreCore release before attaching to its console")
         text = self._host("./mcctl", "status", privileged=True).strip()
-        match = re.search(r"ID=4d4303([\da-f]{2}) status=([\da-f]+) online=([\da-f]+)", text)
+        match = re.search(r"ID=4d4302([\da-f]{2}) status=([\da-f]+) online=([\da-f]+)", text)
         if not match or int(match[1], 16) != self.n:
             raise RuntimeError("Unexpected PL configuration: " + text)
         return dict(state=int(match[2], 16), mask=int(match[3], 16), raw=text)

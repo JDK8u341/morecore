@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Zynq PS7 GP0 and PL DDR3 are independent. Connect the PS to the
 // register aperture only. All RISC-V DRAM traffic goes to the PL MIG.
-module mc_top #(parameter N=28) (
+module mc_top #(parameter N=26) (
     input wire clk50m, reset_n,
     output wire [1:0] led,
     // Processing system package pins

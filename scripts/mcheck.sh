@@ -6,7 +6,7 @@ python3 "$MC/scripts/mcheck.py" mcheck.dat
 ${CROSS_COMPILE}gcc -Os -static -ffreestanding -nostdlib -mabi=ilp32 \
  -march=rv32ima_zicsr_zifencei -Wl,--build-id=none,-T,"$MC/sw/bare.ld" "$MC/sw/mcheck.S" -o mcheck.elf
 ${CROSS_COMPILE}objcopy -O binary mcheck.elf "$MC/images/mcheck.bin"
-for n in "${@:-${N:-28}}"; do
+for n in "${@:-${N:-26}}"; do
     [[ "$n" =~ ^[0-9]+$ && $n -ge 1 && $n -le 32 ]]
     ${CROSS_COMPILE}gcc -Os -static -ffreestanding -nostdlib -mabi=ilp32 -DHARTS="$n" \
         -march=rv32ima_zicsr_zifencei -Wl,--build-id=none,-T,"$MC/sw/bare.ld" "$MC/sw/mcheck.S" -o "mcheck-$n.elf"

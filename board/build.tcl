@@ -1,6 +1,6 @@
 # Vivado batch implementation. Run ip.tcl once to produce the reusable IP.
 set root [file normalize [file join [file dirname [info script]] ..]]
-set n 28
+set n 26
 if {[llength $argv]>0} {set n [lindex $argv 0]}
 if {$n<1 || $n>32} {error "bad hart count"}
 set name mc$n

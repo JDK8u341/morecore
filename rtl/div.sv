@@ -4,22 +4,28 @@
 // remain unchanged. A prepared comparison handles quotients 0 and 1.
 module mc_div(
     input wire clk,reset,start,
-    input wire [31:0] a,b,
+    input wire [31:0] a,b,a_hi,b_hi,
+    input wire upper,
     input wire [1:0] op,
     output reg done,
+    output wire finishing,
     output wire [31:0] result
 );
     reg [31:0] quot,rem;
-    reg negative,want_rem,prepare,unity;
+    reg negative,want_rem,prepare;
     reg [5:0] steps;
     wire [31:0] dividend,divisor;
-    mc_add left(.clk(clk),.en(start),.a(32'd0),.b(a),.sub(!op[0] && a[31]),.value(dividend));
-    mc_add right(.clk(clk),.en(start),.a(32'd0),.b(b),.sub(!op[0] && b[31]),.value(divisor));
-    // A divisor of magnitude one only needs sign restoration. This
-    // also handles the signed minimum divided by -1, modulo 2^32.
-    wire [31:0] magnitude=unity ? (want_rem ? 32'd0 : dividend) : (want_rem ? rem : quot);
-    mc_add finish(.clk(clk),.en(steps==1),.a(32'd0),.b(magnitude),
-                  .sub(negative),.value(result));
+    // Accept the two half-cluster operand buses directly. Separate
+    // the sign controls from the full data muxes.
+    wire a_negative=!op[0] && (upper ? a_hi[31] : a[31]);
+    wire b_negative=!op[0] && (upper ? b_hi[31] : b[31]);
+    assign finishing=steps==1;
+    mc_signed_select right(.clk(clk),.en(start),.a(b),.b(b_hi),
+        .pick_b(upper),.negate(b_negative),.value(divisor));
+    mc_signed_select left(.clk(clk),.en(start),.a(a),.b(a_hi),
+        .pick_b(upper),.negate(a_negative),.value(dividend));
+    mc_signed_select finish(.clk(clk),.en(finishing),.a(quot),.b(rem),
+        .pick_b(want_rem),.negate(negative),.value(result));
     wire [32:0] trial=(prepare ? {1'b0,dividend} : {rem,quot[31]})-{1'b0,divisor};
     // Quotient < 2^k whenever dividend < 2^k, or divisor >= 2^(32-k).
     // The skipped prefix is the initial remainder, not generally zero.
@@ -32,12 +38,16 @@ module mc_div(
         if(reset) begin steps<=0; prepare<=0; end
         else if(start) begin
             want_rem<=op[1];
-            negative<=!op[0] && (op[1] ? a[31] : ((a[31]^b[31]) && b!=0));
+            negative<=a_negative ^ (b_negative && !op[1]);
             prepare<=1;
         end else if(prepare) begin
-            prepare<=0; unity<=divisor==1;
-            if(divisor==1) steps<=1;
-            else if(divisor==0) begin rem<=dividend; quot<='1; steps<=1; end
+            prepare<=0;
+            // Covers the signed minimum divided by -1 modulo 2^32.
+            if(divisor==1) begin rem<=0; quot<=dividend; steps<=1; end
+            else if(divisor==0) begin
+                rem<=dividend; quot<='1; steps<=1;
+                if(!want_rem) negative<=0;
+            end
             // A < 2*B covers both quotient 0 and quotient 1. Only
             // the low quotient bit depends on the subtractor carry.
             else if({1'b0,dividend[31:1]}<divisor) begin
@@ -58,4 +68,38 @@ module mc_div(
             end
         end
     end
+endmodule
+
+module mc_signed_select(
+    input wire clk,en,
+    input wire [31:0] a,b,
+    input wire pick_b,negate,
+    output wire [31:0] value
+);
+`ifdef SYNTHESIS
+    wire [47:0] p;
+    // UG479 tables 2-7 to 2-10. X=A:B contains a. Z=C contains b.
+    // -X uses Z-X with Z=0, and -Z uses -Z+X+CIN-1, X=0 and CIN=1.
+    wire [6:0] mode=pick_b ? 7'b0110000 : 7'b0000011;
+    wire [3:0] alu={2'b0,negate && !pick_b,negate};
+    DSP48E1 #(.AREG(0),.BREG(0),.ACASCREG(0),.BCASCREG(0),.CREG(0),
+        .PREG(1),.MREG(0),.DREG(0),.ADREG(0),.USE_MULT("NONE"),
+        .USE_DPORT("FALSE"),.INMODEREG(0),.ALUMODEREG(0),.OPMODEREG(0),
+        .CARRYINREG(0),.CARRYINSELREG(0)) dsp(
+        .CLK(clk),.A({16'b0,a[31:18]}),.B(a[17:0]),.C({16'b0,b}),.D(25'b0),
+        .ALUMODE(alu),.OPMODE(mode),.INMODE(5'd0),.P(p),
+        .CEA1(1'b0),.CEA2(1'b0),.CEB1(1'b0),.CEB2(1'b0),.CEC(1'b0),
+        .CECTRL(1'b0),.CEINMODE(1'b0),.CEALUMODE(1'b0),.CEM(1'b0),
+        .CEAD(1'b0),.CED(1'b0),.CECARRYIN(1'b0),.CEP(en),
+        .RSTA(1'b0),.RSTB(1'b0),.RSTC(1'b0),.RSTD(1'b0),.RSTM(1'b0),
+        .RSTCTRL(1'b0),.RSTINMODE(1'b0),.RSTALUMODE(1'b0),.RSTP(1'b0),
+        .RSTALLCARRYIN(1'b0),.CARRYIN(negate && pick_b),.CARRYINSEL(3'b0),
+        .ACIN(30'd0),.BCIN(18'd0),.PCIN(48'd0),.CARRYCASCIN(1'b0),.MULTSIGNIN(1'b0));
+    assign value=p[31:0];
+`else
+    reg [31:0] q;
+    wire [31:0] selected=pick_b ? b : a;
+    always @(posedge clk) if(en) q<=negate ? -selected : selected;
+    assign value=q;
+`endif
 endmodule

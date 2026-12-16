@@ -91,23 +91,25 @@ module mc_core(
         .set(cmd==ITAG),.write_index(req_pc[11:6]),
         .read_index(fpc[11:6]),.hit0(ival),.hit1());
     (* ram_style="distributed" *) reg [20:0] itag [0:63];
-    // Use two of the four unused parity positions in the instruction
-    // RAM. Decode calls and returns once on fill, before the RAS uses
-    // them, without another lookup or a second copy of the instruction.
-    (* ram_style="block" *) reg [33:0] ic [0:1023];
-    reg call_q,pop_q;
-    wire push_in=din[11:7]==1 && (din[6:0]==JAL || din[6:0]==JALR);
+    // Decode operand classes on line fill. The four parity positions
+    // hold call/return hints and the two non-register B selectors.
+    (* ram_style="block" *) reg [35:0] ic [0:1023];
+    reg call_q,pop_q,imm_q,link_q,immediate_d,link_b,pc_d;
+    wire link_in=din[6:0]==JAL || din[6:0]==JALR;
+    wire imm_in=link_in || din[6:0]==IMM || din[6:0]==AUIPC || din[6:0]==LUI;
+    wire push_in=din[11:7]==1 && link_in;
     wire pop_in=din==32'h00008067;
     always @(posedge clk) begin
         // Sv32 translation preserves the 4 KiB page offset. Reuse the
         // local PC for the set to avoid broadcasting a high-fanout decoder.
-        if(cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<={push_in,pop_in,din};
-        if(active && !stall) {call_q,pop_q,qi}<=ic[fpc[11:2]];
+        if(cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<={imm_in,link_in,push_in,pop_in,din};
+        if(active && !stall) {imm_q,link_q,call_q,pop_q,qi}<=ic[fpc[11:2]];
         if(cmd==ITAG) itag[req_pc[11:6]]<={priv,req_pc[31:12]};
         if(!stall) begin
             qhit<=ival && itag[fpc[11:6]]=={priv,fpc[31:12]};
             qpc<=fpc;
             di<=qi; dpc<=qpc; dhit<=qhit;
+            immediate_d<=imm_q; link_b<=link_q; pc_d<=qi[6:0]==AUIPC;
             // A correctly predicted F redirects before Q. Keep a separate
             // sequential link for JAL(R), DIV and misprediction recovery.
             qlink<=seq_pc;
@@ -147,16 +149,17 @@ module mc_core(
     reg [31:0] ra,rb;
     // Form all non-register ALU operands in D. Address calculation
     // consumes a separate displacement, even for JALR and stores.
-    wire link_b=op==JAL || op==JALR;
-    wire imm_b=!active || op==IMM || op==AUIPC || op==LUI || link_b;
-    wire pc_a=!active || op==AUIPC;
+    wire imm_b=!active || immediate_d;
+    wire pc_a=!active || pc_d;
     // SLT and SLTU only forward one bit. If X is about to produce
     // that bit, synchronously clear the corresponding operand register
     // and select it for bits 31:1. This removes a 32-bit mask from the
     // arithmetic DSP feedback loop. Other dependencies are unchanged.
     wire from_x_a=!pc_a && xv && xd!=0 && ax;
     wire from_x_b=!imm_b && xv && xd!=0 && bx;
-    reg less_a,less_b;
+    reg less_a,less_b,forward_lt;
+    wire clear_a=forward_lt && xv && ax && !pc_d && active;
+    wire clear_b=forward_lt && xv && bx && !immediate_d && active;
     wire mlt,meq;
     reg [31:0] imm;
     wire [4:0] rfa=active ? rs1 : idx[4:0];
@@ -167,16 +170,17 @@ module mc_core(
     assign ra_pick={pc_a,pc_a ? !active : (wv && wd!=0 && wd==rs1)};
     assign rb_pick={imm_b, imm_b ? link_b : (wv && wd!=0 && wd==rs2)};
     always @(posedge clk) begin
-        less_a<=from_x_a && xslt;
-        less_b<=from_x_b && xslt;
-        if(from_x_a && xslt) ra<=0;
+        forward_lt<=(op==OP || op==IMM) && fun[2:1]==1 && |di[11:7];
+        less_a<=clear_a;
+        less_b<=clear_b;
+        if(clear_a) ra<=0;
         else case(ra_pick)
           0: ra<=rfa_data;
           1: ra<=wr;
           2: ra<=dpc;
           3: ra<=din;
         endcase
-        if(!active || (from_x_b && xslt)) rb<=0;
+        if(!active || clear_b) rb<=0;
         else case(rb_pick)
           0: rb<=rf[rs2];
           1: rb<=wr;
@@ -338,8 +342,11 @@ module mc_core(
     wire restart=local_replay || (tv && tdiv && !tmiss && !irq);
     wire fix_pc=run || restart || (mv && mredirect);
     (* keep="yes" *) wire [31:0] corrected;
-    assign corrected=run ? din : restart ? {tlink,2'b0} :
-                     mtaken ? {ma[31:1],1'b0} : fallthrough;
+    // Encode four destinations once for the whole fetch address.
+    (* keep="yes" *) wire [1:0] pc_pick;
+    assign pc_pick={run || restart, run || (!restart && mtaken)};
+    assign corrected=pc_pick[1] ? (pc_pick[0] ? din : {tlink,2'b0}) :
+                                 (pc_pick[0] ? {ma[31:1],1'b0} : fallthrough);
     always @(posedge clk) begin
         if(reset) fpc<=0;
         else if(fix_pc || (active && !stall))
@@ -483,12 +490,16 @@ module mc_core(
     wire invalid1=probe_valid && (probe_evict ?  choose1 : match1 && (probe_x || victim1[16]));
     reg fill_way,drain_way,local_match;
     reg [15:0] oldpage;
+    (* keep="yes" *) wire return_page;
+    assign return_page=(invalid0 && victim0[17:16]==3) || (invalid1 && victim1[17:16]==3);
     always @(posedge clk) begin
         if(probe_valid && probe_evict) fill_way<=choose1;
         if(probe_valid) begin
-            dirty<=(invalid0 && victim0[17:16]==3) || (invalid1 && victim1[17:16]==3);
+            dirty<=return_page;
             local_match<=probe_evict && (match0 || match1);
-            oldpage<=invalid1 ? victim1[15:0] : victim0[15:0];
+            // The response tree ORs the replies of all probed harts.
+            // Silence clean pages before the final service mux.
+            oldpage<=return_page ? (invalid1 ? victim1[15:0] : victim0[15:0]) : 16'd0;
             drain_way<=invalid1;
         end
         if(cmd==DTAG) next_way[set_no]<=!fill_way;
@@ -544,7 +555,10 @@ module mc_core(
           default: lanes<=4'b0000;
         endcase
     end
-    wire [31:0] dw_data=fill ? din : ti[13] ? ts : ti[12] ? {2{ts[15:0]}} : {4{ts[7:0]}};
+    (* keep="yes" *) wire [1:0] write_pick;
+    assign write_pick={fill || ti[13],fill || (!ti[13] && ti[12])};
+    wire [31:0] dw_data=write_pick[1] ? (write_pick[0] ? din : ts) :
+                           (write_pick[0] ? {2{ts[15:0]}} : {4{ts[7:0]}});
     // This path only needs the selected way. The load's snoop-port
     // arbitration and the other way's tag cannot cancel a store hit.
     (* keep="yes" *) wire commit_store;
@@ -666,7 +680,7 @@ module mc_core(
     wire reading_reg=cmd==PC || cmd==INS || cmd==VA || cmd==RDREG;
     wire respond=stolen || ((reading_reg || cmd==PAGE_COUNT || cmd==PROBE_RESULT));
     wire [1:0] port=stolen ? 3 : reading_reg ? 0 : cmd==PAGE_COUNT ? 1 : 2;
-    wire [31:0] snooped={dirty,local_match,14'd0,dirty ? oldpage : 16'd0};
+    wire [31:0] snooped={dirty,local_match,14'd0,oldpage};
     always @(posedge clk) begin
         if(!respond) dout<=0;
         else case(port)
@@ -677,6 +691,17 @@ module mc_core(
         endcase
     end
 `ifndef SYNTHESIS
+    always @(posedge clk) if(!reset) begin
+        if(dv && dhit && (link_b!==(op==JAL || op==JALR) ||
+                immediate_d!==(op==JAL || op==JALR || op==LUI || op==IMM || op==AUIPC) ||
+                pc_d!==(op==AUIPC))) $fatal(1,"I-cache operand class");
+        if(dv && dhit && xv && !xmiss && (clear_a!==(from_x_a && xslt) ||
+                clear_b!==(from_x_b && xslt))) $fatal(1,"SLT forwarding");
+        if(fix_pc && corrected!==(run ? din : restart ? {tlink,2'b0} :
+                mtaken ? {ma[31:1],1'b0} : fallthrough)) $fatal(1,"recovery address");
+        if((|we0 || |we1) && dw_data!==(fill ? din : ti[13] ? ts :
+                ti[12] ? {2{ts[15:0]}} : {4{ts[7:0]}})) $fatal(1,"store data");
+    end
     // Also check immediate divide consumers and consecutive ABI writes.
     reg [147:0] supplied;
     reg wext;

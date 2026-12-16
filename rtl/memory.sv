@@ -3,7 +3,7 @@
 // harts. Both may return dirty data. The victim and the target still
 // drain in order, with a separate L2 lookup for each address.
 // An L2 eviction need not be inclusive: every read probes L1 before use.
-module mc_memory #(parameter N=28,L=17)(
+module mc_memory #(parameter N=26,L=17)(
     input wire clk,reset,
     input wire start,
     input wire [2:0] op,

@@ -1,7 +1,7 @@
 // The ninth bit of each retirement counter toggles once per 2^8 retired
 // instructions. Scan every hart even for loops that never stop for service.
 // Select the stopped hart explicitly in GET, with rollover bypass.
-module mc_high_counts #(parameter N=28)(
+module mc_high_counts #(parameter N=26)(
     input wire clk,reset,
     input wire [N-1:0] phase_in,
     input wire read,

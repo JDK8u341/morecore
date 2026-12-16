@@ -63,7 +63,7 @@ def main():
     for item in ("morecore.bit","images/"+kernel,"images/initramfs.cpio.gz",f"images/mc{cores}{suffix}.dtb"):
         print(hashlib.sha256(Path(item).read_bytes()).hexdigest(),item)
     status=tool("status")
-    require(f"ID=4d4303{cores:02x} " in status,"missing or incompatible MoreCore overlay")
+    require(f"ID=4d4302{cores:02x} " in status,"missing or incompatible MoreCore overlay")
     require(int(re.search(r"status=([a-f0-9]+)",status)[1],16)&31==1,"guest must be idle")
     temp()
     tool("linux","images",kernel)

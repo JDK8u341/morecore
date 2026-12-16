@@ -72,33 +72,25 @@ static void wait_idle(void){
     }while(now()<end);
     status();die("MIG not idle");
 }
-// Protocol 3 uses a 512-byte transfer buffer. Retain 4 KiB page
-// operations for all callers, including the end-to-end DDR sweep.
-enum { STAGE_BYTES=512, STAGE_WORDS=STAGE_BYTES/4 };
 static void putpage(uint32_t addr){
     const uint32_t *p=(const uint32_t *)page;
     wait_idle();
-    for(unsigned k=0;k<sizeof(page)/4;k+=STAGE_WORDS){
-        reg[ADDR]=addr+4*k;
-        for(unsigned i=0;i<STAGE_WORDS;i++)reg[1024+i]=p[k+i];
-        reg[CMD]=1;
-        wait_idle();
-    }
+    reg[ADDR]=addr;
+    for(int i=0;i<1024;i++)reg[1024+i]=p[i];
+    reg[CMD]=1;
+    wait_idle();
 }
 static void checkpage(uint32_t addr){
     const uint32_t *p=(const uint32_t *)page;
     wait_idle();
-    for(unsigned k=0;k<sizeof(page)/4;k+=STAGE_WORDS){
-        reg[ADDR]=addr+4*k;reg[CMD]=2;
-        wait_idle();
-        for(unsigned i=0;i<STAGE_WORDS;i++){
-            reg[INDEX]=i;
-            uint32_t v=reg[VALUE];
-            if(v!=p[k+i]){
-                fprintf(stderr,"Readback failed at %08x, wrote %08x read %08x\n",
-                        addr+4*(k+i),p[k+i],v);
-                exit(1);
-            }
+    reg[ADDR]=addr;reg[CMD]=2;
+    wait_idle();
+    for(int i=0;i<1024;i++) {
+        reg[INDEX]=i;
+        uint32_t v=reg[VALUE];
+        if(v!=p[i]){
+            fprintf(stderr,"Readback failed at %08x, wrote %08x read %08x\n",addr+4*i,p[i],v);
+            exit(1);
         }
     }
 }
@@ -207,7 +199,7 @@ int main(int argc,char **argv){
     void *p=mmap(NULL,8192,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0x40000000);
     if(p==MAP_FAILED)fail("GP0");
     reg=p;
-    if((reg[ID]&0xffffff00)!=0x4d430300)die("Unexpected overlay ID");
+    if((reg[ID]&0xffffff00)!=0x4d430200)die("Unexpected overlay ID");
     unsigned n=reg[ID]&255;
     if(!strcmp(argv[1],"status"))status();
     else if(!strcmp(argv[1],"sample"))sample(argc>2?atoi(argv[2]):10000);

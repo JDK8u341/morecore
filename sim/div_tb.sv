@@ -29,7 +29,8 @@ module div_tb;
     initial begin
         releasing=0; hold_mask=0;
         for(i=0;i<8;i=i+1) begin issued[i]=0; done[i]=0; age[i]=0; end
-        repeat(5) @(negedge clk);
+        // Keep reset asserted through the UNISIM global startup interval.
+        repeat(32) @(negedge clk);
         reset=0;
         while(n<8*COUNT) begin
             @(negedge clk);
@@ -81,7 +82,7 @@ module div_tb;
         end
         for(i=0;i<8;i=i+1) if(done[i]!=COUNT) $fatal(1,"incomplete lane");
         if(blocked<1000) $fatal(1,"missing backpressure");
-        $display("DIV group PASS operations=%0d blocked=%0d max_wait=%0d",n,blocked,max_wait);
+        $display("DIV group PASS operations=%0d blocked=%0d max_wait=%0d cycles=%0d",n,blocked,max_wait,cycles);
         $finish;
     end
 endmodule
