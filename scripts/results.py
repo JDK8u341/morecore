@@ -35,6 +35,8 @@ def report(name):
         check(tag in v and "FAIL" not in v,tag)
     if (pkg/"images"/f"pipe-{n}.bin").exists():
         check("PIPE QEMU ALL PASS" in v,"mixed instruction stream")
+    if (pkg/"images"/f"recall-{n}.bin").exists():
+        check("RECALL ALL PASS" in v,"dirty victim and remote owner")
     fp=v if "FP ORACLE ALL PASS" in v else log("float")
     check("FP ORACLE ALL PASS" in fp and "FAIL" not in fp,"F/D oracle")
     if fp!=v:

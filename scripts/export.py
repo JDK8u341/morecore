@@ -82,7 +82,7 @@ def main():
         for fn in ["shifts-%d.bin"%n,"mulrate-%d-2048000.bin"%n]:
             if (root/"images"/fn).is_file() and not (pkg/"images"/fn).is_file():
                 copy(root/"images"/fn,src/"supplement"/fn)
-        for fn in ("README.md",".gitignore"):
+        for fn in ("README.md",".gitignore","LICENSE","NOTICE"):
             if (root/fn).is_file():
                 copy(root/fn,src/fn)
         copytree(root/"LICENSES",src/"LICENSES")

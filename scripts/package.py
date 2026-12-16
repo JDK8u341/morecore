@@ -93,6 +93,8 @@ def main():
         (tmp/"images").mkdir()
         for filename in ("run.sh","mcctl.c","load.py","guest.py","qualify.py"):
             shutil.copy2(root/"board"/filename,tmp/filename)
+        for filename in ("LICENSE","NOTICE"):
+            shutil.copy2(root/filename,tmp/filename)
         shutil.copy2(bit,tmp/"morecore.bit")
         (tmp/"CORES").write_text(f"{n}\n")
         (tmp/"DEFAULT_HZ").write_text(f"{args.tick}\n")
@@ -100,6 +102,7 @@ def main():
         for filename in [f"mc{n}.dtb",f"mc{n}.dts","Image32","Image32-25","initramfs.cpio.gz",
                          "linux32.config","linux32-25.config","busybox.config",f"smoke{n}.bin",
                          "alias.bin","isa.bin","mcheck.bin",f"mcheck-{n}.bin",f"shifts-{n}.bin",f"pipe-{n}.bin",
+                         f"recall-{n}.bin",
                          f"mulrate-{n}-2048000.bin",f"fpboard-{n}-2000.bin",f"dhry-{n}-3000000.bin"]:
             shutil.copy2(args.images/filename,tmp/"images"/filename.replace("Image32","Image"))
         manifest="".join(f"{digest(item)}  {item.relative_to(tmp).as_posix()}\n"
