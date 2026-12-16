@@ -108,7 +108,7 @@ def main():
     with TemporaryDirectory(dir=release) as staging:
         tmp=Path(staging)
         (tmp/"images").mkdir()
-        for filename in ("run.sh","mcctl.c","load.py","guest.py","qualify.py"):
+        for filename in ("run.sh","mcctl.c","load.py","guest.py","qualify.py","morecore.py","scale.py"):
             shutil.copy2(root/"board"/filename,tmp/filename)
         for filename in ("LICENSE","NOTICE"):
             shutil.copy2(root/filename,tmp/filename)

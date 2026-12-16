@@ -89,6 +89,22 @@ sudo python3 -u qualify.py --tick 100 --repeat 15 --stress --single | tee linux1
 
 `--stress` 还包含 30 秒的 `clockcheck`。每个核心上的工作进程反复读取本线程和相邻进程的 CPU 时间、原始单调时钟与 RV32 的 `rdtimeh/rdtime`。测试检查读数单调性、CPU 绑定和经过时间，要求每核都观察到硬件时钟低 32 位回绕。在 PL 上可用 `clockcheck 30` 单独执行。程序从运行中设备树读取时基。第二个参数可指定预期 Hz，数值不同则立即报错。物理频率另外用 ARM 单调时钟和 PL 周期计数器交叉测量。
 
+## 观察多核扩展
+
+PL Linux 运行期间可改变并发工作进程数，保持物理核数、频率、镜像和调度参数不变。在 ARM 的运行包目录中执行下列命令，先从其他 PL 控制台分离。
+
+```bash
+sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python -u scale.py --repeat 3 | tee scale.log
+```
+
+可在命令末尾、管道前列出进程数，例如 `--repeat 3 1 4 8 12 16 18 20`。每个进程绑定一个 CPU，并运行 300 万次 Dhrystone。偶数轮反向测试。ARM 在任务运行期间读取共享控制器的调试寄存器，每次取 24,000 个时间样本。将日志传回项目目录后执行以下命令。
+
+```bash
+python3 scripts/scaling.py scale.log --csv scale.csv
+```
+
+脚本复核每个进程的起止时间、任务重叠区间、工作量和各类采样总数，再按并发数报告中位数。`busy` 是共享控制器处于选择请求状态（PICK）以外的采样占比。`refill` 是其中等待缓存行操作的状态，`wait_div` 用于识别旧版全局除法等待状态。这两个百分数均以总样本数为分母。采用分组除法器后，等待除法的时间不再计入共享控制器的 `wait_div`。这些数值只能描述各状态占用时间，无法直接代表 CPU 利用率、请求次数或某一项优化的加速比。L2 未命中数以同一采样窗口内的每百万个 PL 周期计。
+
 ## 独立核算
 
 在 WSL 对板上原始日志执行以下命令，调整名称以对应版本。
