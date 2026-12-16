@@ -43,6 +43,40 @@ worker:
     li s7,0
     la t0,handler
     csrw stvec,t0
+    # Interrupts stay disabled for the fixed-length instret window.
+    # One pass tests every low-byte phase. The 260-instruction window
+    # and five instructions of loop overhead advance by 265 each time.
+    # Memory misses, replays and assists must all retire exactly once.
+    li t4,256
+    addi t2,sp,-4
+    li t3,260
+    .option push
+    .option norvc
+    .option norelax
+check_counts:
+    rdinstret s5
+    addi t0,tp,1
+    mul t1,t4,t0
+    divu t1,t1,t0
+    sw t1,0(t2)
+    lw t1,0(t2)
+    amoadd.w zero,t0,(t2)
+    fence rw,rw
+    csrr t1,sscratch
+    rdinstreth t1
+    .rept 250
+    nop
+    .endr
+end_counts:
+    rdinstret s6
+    sub s6,s6,s5
+    bne s6,t3,count_fail
+    addi t4,t4,-1
+    bnez t4,check_counts
+    .if (end_counts-check_counts)!=1040
+    .error "instret window changed"
+    .endif
+    .option pop
     li t0,32
     csrw sie,t0
     jal ra,arm
@@ -139,6 +173,9 @@ arm:
     li a7,0
     ecall
     ret
+count_fail:
+    la s0,count_msg
+    j puts
 fail:
     csrci sstatus,2
     la s0,fail_msg
@@ -157,4 +194,5 @@ park:
     j park
 .section .rodata
 pass_msg: .asciz "RETURNS IRQ ALL PASS\n"
+count_msg: .asciz "INSTRET FAIL\n"
 fail_msg: .asciz "RETURNS IRQ FAIL\n"
