@@ -10,8 +10,8 @@ Files with a different notice retain their own license.
   Dhrystone 2.1 from Linux 6.6.76. The original files offer GPL-2.0-only
   OR BSD-2-Clause. The BSD terms are in sw/dhry/BSD-2-Clause. Changes
   replace kernel-specific allocation, reporting and time measurement.
-* sw/hz25.patch modifies Linux kernel/Kconfig.hz and is provided under
-  GPL-2.0-only. See LICENSES/GPL-2.0-only.txt.
+* sw/hz25.patch and sw/rv32-vtime.patch modify Linux kernel/Kconfig.hz
+  and arch/riscv/Kconfig and are provided under GPL-2.0-only. See LICENSES/GPL-2.0-only.txt.
 * sw/isa/LICENSE.riscv-tests contains the upstream BSD notice for the
   instruction tests fetched during a build.
 

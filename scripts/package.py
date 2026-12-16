@@ -38,8 +38,8 @@ def binaries(archive):
         yield name.lstrip("/"),data[start:start+length]
         p=(start+length+3)&~3
 
-def validate(img,n,hz):
-    dtb=img/f"mc{n}.dtb"
+def validate_tree(img,n,hz,suffix):
+    dtb=img/f"mc{n}{suffix}.dtb"
     cpus=subprocess.check_output(["fdtget","-l",dtb,"/cpus"], text=True).split()
     require(set(cpus)=={f"cpu@{h:x}" for h in range(n)}, "hart IDs")
     require(fdt(dtb,"-t","x","/memory@80000000","reg")==["80000000","10000000"],"DDR range")
@@ -48,8 +48,15 @@ def validate(img,n,hz):
     archive=img/"initramfs.cpio.gz"
     end=0x8e000000+archive.stat().st_size
     require(fdt(dtb,"-t","x","/chosen","linux,initrd-end")==[f"{end:x}"],"ramdisk length")
-    progs=dict(binaries(archive))
-    for exe in ("busybox","dhrystone","smpcheck","fpcheck","vmcheck"):
+    k=max(1,(2*n+2)//5) if not suffix else 2
+    mask=[a for a in fdt(dtb,"-t","s","/chosen","bootargs") if a.startswith("nohz_full=")]
+    require(mask==([f"nohz_full={k}-{n-1}"] if k<n else []),"tickless CPU selection")
+
+def validate(img,n,hz):
+    for suffix in ("","-100"):
+        validate_tree(img,n,hz,suffix)
+    progs=dict(binaries(img/"initramfs.cpio.gz"))
+    for exe in ("busybox","dhrystone","smpcheck","fpcheck","vmcheck","clockcheck"):
         body=progs["bin/"+exe]
         require(body[:6]==b"\x7fELF\x01\x01" and struct.unpack_from("<H",body,18)[0]==243,
                 exe+" must be a little-endian RV32 executable")
@@ -59,7 +66,8 @@ def validate(img,n,hz):
         kernel=img/("Image32"+suffix)
         require(b"RISCV" in kernel.read_bytes()[:128], "invalid Linux Image")
         config=(img/("linux32"+suffix+".config")).read_text().splitlines()
-        for field in ("SMP","MMU","FPU","32BIT","ARCH_RV32I","HVC_RISCV_SBI","BLK_DEV_INITRD","BINFMT_ELF"):
+        for field in ("SMP","MMU","FPU","32BIT","ARCH_RV32I","HVC_RISCV_SBI","BLK_DEV_INITRD","BINFMT_ELF",
+                      "NO_HZ_FULL","VIRT_CPU_ACCOUNTING_GEN"):
             require(f"CONFIG_{field}=y" in config,field)
         require(f"CONFIG_HZ={tick}" in config,"tick mismatch")
         require("CONFIG_RISCV_ISA_C=y" not in config,"kernel requires compressed instructions")
@@ -99,7 +107,8 @@ def main():
         (tmp/"CORES").write_text(f"{n}\n")
         (tmp/"DEFAULT_HZ").write_text(f"{args.tick}\n")
         (tmp/"implementation.json").write_text(json.dumps(report,indent=2)+"\n")
-        for filename in [f"mc{n}.dtb",f"mc{n}.dts","Image32","Image32-25","initramfs.cpio.gz",
+        for filename in [f"mc{n}.dtb",f"mc{n}.dts",f"mc{n}-100.dtb",f"mc{n}-100.dts",
+                         "Image32","Image32-25","initramfs.cpio.gz",
                          "linux32.config","linux32-25.config","busybox.config",f"smoke{n}.bin",
                          "alias.bin","isa.bin","mcheck.bin",f"mcheck-{n}.bin",f"shifts-{n}.bin",f"pipe-{n}.bin",
                          f"recall-{n}.bin",f"returns-{n}.bin",f"fdrate-{n}-4096.bin",

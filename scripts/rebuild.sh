@@ -54,4 +54,4 @@ SIM=0 FP_BOARD_ROUNDS=2000 bash scripts/fpboard.sh
 if [ "${SIM:-1}" = 1 ]; then
     CYCLES=160000000 "$B/bin/sim$N" "0x80000000:$MC/images/mcheck-$N.bin"
 fi
-sha256sum images/{Image32,Image32-25,initramfs.cpio.gz,mc$N.dtb,smoke$N.bin,isa.bin,mcheck.bin,mcheck-$N.bin,shifts-$N.bin,pipe-$N.bin,recall-$N.bin,returns-$N.bin,mulrate-$N-2048000.bin,fdrate-$N-4096.bin,fpboard-$N-2000.bin,alias.bin,dhry-$N-$RUNS.bin}
+sha256sum images/{Image32,Image32-25,initramfs.cpio.gz,mc$N.dtb,mc$N-100.dtb,smoke$N.bin,isa.bin,mcheck.bin,mcheck-$N.bin,shifts-$N.bin,pipe-$N.bin,recall-$N.bin,returns-$N.bin,mulrate-$N-2048000.bin,fdrate-$N-4096.bin,fpboard-$N-2000.bin,alias.bin,dhry-$N-$RUNS.bin}

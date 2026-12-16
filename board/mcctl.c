@@ -214,8 +214,9 @@ int main(int argc,char **argv){
         load(argv[2],0x80000000,0x8e000000);reg[CMD]=4;
     }else if(!strcmp(argv[1],"linux")){
         if(argc>=3 && chdir(argv[2]))fail("images");
-        char dtb[40];snprintf(dtb,sizeof(dtb),"mc%u.dtb",n);
-        load(argc>3?argv[3]:"Image",0x80400000,0x8e000000);
+        const char *kernel=argc>3?argv[3]:"Image";
+        char dtb[40];snprintf(dtb,sizeof(dtb),"mc%u%s.dtb",n,!strcmp(kernel,"Image-25")?"":"-100");
+        load(kernel,0x80400000,0x8e000000);
         load("initramfs.cpio.gz",0x8e000000,0x8f000000);
         load(dtb,0x8f000000,0x90000000);
         reg[CMD]=5;

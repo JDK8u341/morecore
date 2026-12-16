@@ -7,6 +7,8 @@ cd "$MC"
 ${CROSS_COMPILE}strip -o images/smpcheck "$B/smpcheck"
 "$B/bin/mc-gcc" -Wall -Wextra -Werror -O2 -pthread sw/vmcheck.c -o "$B/vmcheck"
 ${CROSS_COMPILE}strip -o images/vmcheck "$B/vmcheck"
+"$B/bin/mc-gcc" -Wall -Wextra -Werror -O2 sw/clockcheck.c -o "$B/clockcheck"
+${CROSS_COMPILE}strip -o images/clockcheck "$B/clockcheck"
 if [ "$MC_ABI" = ilp32d ]; then
     "$B/bin/mc-gcc" -O2 -frounding-math -fno-math-errno -Wall -Wextra -Werror \
         sw/fpcheck.c -o "$B/fpcheck"

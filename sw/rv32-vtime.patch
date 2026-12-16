@@ -1,0 +1,16 @@
+SPDX-License-Identifier: GPL-2.0-only
+Allow generic virtual time accounting on the MoreCore RV32 SMP build.
+This is a local Linux 6.6.76 configuration change. The architecture
+has no direct accesses to the 64-bit task CPU times. Generic vtime
+readers use seqcounts. Exercise remote readers on the target as well.
+
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -109,6 +109,7 @@
+ 	select HAVE_ARCH_VMAP_STACK if MMU && 64BIT
+ 	select HAVE_ASM_MODVERSIONS
+ 	select HAVE_CONTEXT_TRACKING_USER
++	select HAVE_VIRT_CPU_ACCOUNTING_GEN
+ 	select HAVE_DEBUG_KMEMLEAK
+ 	select HAVE_DMA_CONTIGUOUS if MMU
+ 	select HAVE_DYNAMIC_FTRACE if !XIP_KERNEL && MMU && (CLANG_SUPPORTS_DYNAMIC_FTRACE || GCC_SUPPORTS_DYNAMIC_FTRACE)

@@ -54,11 +54,12 @@ def report(name):
     logs=[]
     for tick in [default,125-default]:
         t=log(f"h{tick}")
+        suffix="-100" if tick==100 else ""
         logs.append(t)
         for marker in (f"Linux qualification, {n} harts, HZ={tick},",
                        f"Online CPUs 0-{n-1}", "FP PASS ilp32d", f"VM PASS {n} CPUs",
                        f"SMP PASS ready={n*2}", "Linux qualification complete",
-                       info["bitstream_sha256"], sha(pkg/"images"/f"mc{n}.dtb"),
+                       info["bitstream_sha256"], sha(pkg/"images"/f"mc{n}{suffix}.dtb"),
                        sha(pkg/"images/initramfs.cpio.gz"),sha(pkg/"images"/("Image" if tick==100 else "Image-25"))):
             check(marker in t,marker)
         jobs=list(linux(t))
@@ -71,6 +72,7 @@ def report(name):
         rows.append(stat)
     check(rows[0]["low"]>1027,"below throughput target")
     check(any("FS-PASS\n" in t and f"SMP PASS ready={2*n} AMO={n*1024} CAS={n*1024}" in t for t in logs),"stress")
+    check(any(f"CLOCK PASS {n} CPUs over 30 s" in t for t in logs),"clock stress")
     temp=list(map(float,re.findall(r"XADC sample ([.\d]+) degC","\n".join(logs))))
     values={"name":name,"n":n,"run":run,"mhz":clock,"bare":raw[0][-1],"rate":rate,
             "linux":rows,"max_temp_sample":max(temp,default=None),"hardware":info}

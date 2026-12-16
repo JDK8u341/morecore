@@ -7,6 +7,7 @@ client attached. No operation here reloads the FPGA or shuts down ARM.
 from pathlib import Path
 import argparse
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -58,7 +59,8 @@ def main():
     tick=args.tick or int(Path("DEFAULT_HZ").read_text())
     kernel="Image" if tick==100 else "Image-25"
     print(f"Linux qualification, {cores} harts, HZ={tick}, {args.repeat} multicore trials")
-    for item in ("morecore.bit","images/"+kernel,"images/initramfs.cpio.gz",f"images/mc{cores}.dtb"):
+    suffix="-100" if tick==100 else ""
+    for item in ("morecore.bit","images/"+kernel,"images/initramfs.cpio.gz",f"images/mc{cores}{suffix}.dtb"):
         print(hashlib.sha256(Path(item).read_bytes()).hexdigest(),item)
     status=tool("status")
     require(f"ID=4d4302{cores:02x} " in status,"missing or incompatible MoreCore overlay")
@@ -78,6 +80,8 @@ def main():
     check("smpcheck 64 256",f"SMP PASS ready={2*cores} ")
     check("ip link set lo up && ping -c 2 127.0.0.1","2 packets received")
     if args.stress:
+        hz=json.loads(Path("implementation.json").read_text())["timebase"]
+        check(f"clockcheck 30 {hz}",f"CLOCK PASS {cores} CPUs over 30 s",timeout=120)
         check("smpcheck 512 1024",f"SMP PASS ready={2*cores} ","FP32/FP64",timeout=340)
         check("for i in 1 2 3 4 5; do vmcheck || exit 1; done",f"VM PASS {cores} CPUs")
         check("dd if=/dev/zero of=/tmp/mc-volume bs=65536 count=128 && "

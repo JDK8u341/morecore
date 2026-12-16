@@ -24,6 +24,10 @@ N=$N bash scripts/boot_sim.sh
 
 脚本构建内核、musl、BusyBox、硬浮点用户程序、Dhrystone、裸机测试和 DTB。Linux 采用相同的 SMP 镜像和 32 核上限，设备树决定实际在线数量。默认 `Image32` 用 100 Hz 节拍。另一个 `Image32-25` 使用 `sw/hz25.patch` 加入 25 Hz 选项，保持时钟源、timebase-frequency 和基准计时方式相同。降低调度中断频率有利于吞吐量，也会改变交互延迟。
 
+`sw/rv32-vtime.patch` 为本项目的 RV32 配置启用 Linux 通用虚拟 CPU 时间记账，以支持 `CONFIG_NO_HZ_FULL`。这是本地内核改动。RISC-V 架构代码没有直接读写这些任务计时字段，通用 vtime 代码使用序列计数器保护并发读取。升级内核时需要重新核查这一点。两套内核均保留调度器负载均衡、内核定时器和全部在线 CPU。指定的 CPU 只有在满足内核条件时才停止周期节拍，例如仅运行一个用户任务时。
+
+运行包将 `Image-25` 与 `mcN.dtb` 配对，保留前约 40% 的 CPU 承担常规系统工作。`Image` 与 `mcN-100.dtb` 配对，保留前两个 CPU。其余 CPU 使用 `nohz_full`。N 为实际核数。可在 PL 检查 `cat /proc/cmdline`、`cat /sys/devices/system/cpu/nohz_full` 和 `cat /proc/interrupts`。
+
 完整启动仿真用 Verilator 运行 CPU、缓存和 Linux。外部内存采用按整行应答的同步模型。另用 Icarus Verilog 的 `bash scripts/bridge_test.sh` 检查 GP0 分页、异步时钟、AXI 独立握手和背压、脏行逐字回写与读回、双核启动、BRESP 错误。真实 MIG、布线和物理存储须在板上复测。
 
 运行 `source scripts/env.sh` 后，可用 `"$B/bin/mc-gcc" -O2 hello.c -o hello` 交叉编译独立程序。工具会选择 RV32IMAFD、ilp32d 和静态 musl。用 `qemu-riscv32 ./hello` 做基本软件检查，再通过 Notebook 的 `mc.put()` 传入 PL 内存，例如 `mc.put(open('hello','rb').read(), 'hello')` 和 `print(mc.run('chmod 755 /tmp/hello && /tmp/hello'))`。该路径适合小程序。传入较大程序可在 `scripts/images.py` 的文件列表中添加文件，再重建 initramfs 和 DTB。
@@ -67,6 +71,8 @@ sudo python3 -u qualify.py --tick 100 --repeat 15 --stress --single | tee linux1
 ```
 
 测试完成后 PL Linux 保持运行。通过 `sudo python3 guest.py 'uname -a'` 执行单条命令，或用 `sudo ./mcctl console` 连接。需要再测 25 Hz 时，先在 PL 内正常关机，待 ARM 控制台退出后 `sudo ./mcctl stop`，接着运行 `sudo python3 -u qualify.py --tick 25 --repeat 15 --single | tee linux25.log`。
+
+`--stress` 包含 30 秒的 `clockcheck`。每个核心上的工作进程反复读取本线程和相邻进程的 CPU 时间、原始单调时钟与 RV32 的 `rdtimeh/rdtime`。测试检查读数单调性、CPU 绑定和经过时间，要求每核都观察到硬件时钟低 32 位回绕。在 PL 上可用 `clockcheck 30 166666667` 单独执行。它验证本机计时一致性。物理频率另外用 ARM 单调时钟和 PL 周期计数器交叉测量。
 
 ## 独立核算
 

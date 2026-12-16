@@ -11,7 +11,7 @@ manifest = [f"dir /{p} 0755 0 0" for p in
 manifest += [f"file /bin/busybox {images}/busybox 0755 0 0",
              "slink /bin/sh busybox 0777 0 0", f"file /init {root}/sw/init 0755 0 0",
              "nod /dev/console 0600 0 0 c 5 1","nod /dev/null 0666 0 0 c 1 3"]
-for prog in ("smpcheck","dhrystone","fpcheck","vmcheck"):
+for prog in ("smpcheck","dhrystone","fpcheck","vmcheck","clockcheck"):
     if (images/prog).exists():
         manifest.append(f"file /bin/{prog} {images}/{prog} 0755 0 0")
 path = build / "cpio.list"
@@ -34,7 +34,7 @@ assert len(packed) < 0x1000000
 hz = int(os.environ.get("CORE_HZ",166666667))
 dcache = int(os.environ.get("DCACHE_SIZE",8192))
 icache = int(os.environ.get("ICACHE_SIZE",4096))
-for n in map(int,sys.argv[1:] or (1,2,14,16,18,20,22,24)):
+for n in map(int,sys.argv[1:] or (1,2,20,21,22,23,24,25,26,27,28)):
     assert 1 <= n <= 32
     nodes = []
     for h in range(n):
@@ -80,7 +80,13 @@ for n in map(int,sys.argv[1:] or (1,2,14,16,18,20,22,24)):
 {''.join(nodes)}    }};
 }};
 '''
-    src=images/f"mc{n}.dts"
-    src.write_text(dts)
-    subprocess.run(["dtc","-I","dts","-O","dtb","-o",src.with_suffix(".dtb"),src],check=True)
+    # Keep normal scheduler balancing. Only suppress ticks on CPUs
+    # with a single runnable task, and leave CPU 0 in housekeeping.
+    for suffix,housekeeping in (("",max(1,(2*n+2)//5)),("-100",2)):
+        text=dts
+        if n > housekeeping:
+            text=text.replace("panic=0",f"panic=0 nohz_full={housekeeping}-{n-1}")
+        src=images/f"mc{n}{suffix}.dts"
+        src.write_text(text)
+        subprocess.run(["dtc","-I","dts","-O","dtb","-o",src.with_suffix(".dtb"),src],check=True)
 print(f"initramfs {len(raw)} bytes -> {len(packed)} bytes, clock {hz} Hz")
