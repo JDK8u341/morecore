@@ -1,0 +1,8 @@
+MoreCore development tree
+N=24
+CORE_HZ=166666667
+DEFAULT_HZ=25
+
+This is a hardware candidate. Verify timing and actual board operation
+after synthesis. Checked results for the previous board run are separate.
+See docs/BUILD.md for prerequisites and exact commands.

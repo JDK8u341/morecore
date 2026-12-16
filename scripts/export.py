@@ -85,6 +85,7 @@ def main():
         for fn in ("README.md",".gitignore"):
             if (root/fn).is_file():
                 copy(root/fn,src/fn)
+        copytree(root/"LICENSES",src/"LICENSES")
         (src/"BUILD.txt").write_text(
             f"Package {name}\nVivado run {run}\nHardware snapshot {hw.parent.name}\n"
             f"N={n}\nCORE_HZ={data['timebase']}\nDEFAULT_HZ={data['default_tick']}\n"

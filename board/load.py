@@ -1,0 +1,13 @@
+"""Load MoreCore using board-local PYNQ Python. No PS reset or flash write."""
+import sys
+import hashlib
+from pathlib import Path
+from time import sleep
+from pynq import Bitstream
+
+path = Path(sys.argv[1]).resolve(strict=True)
+print("Downloading", path.name, hashlib.sha256(path.read_bytes()).hexdigest(), flush=True)
+Bitstream(str(path)).download()
+sleep(0.25)
+if Path("/sys/class/fpga_manager/fpga0/state").read_text().strip() != "operating":
+    raise RuntimeError("FPGA manager is not operating")

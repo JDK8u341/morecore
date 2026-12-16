@@ -1,0 +1,87 @@
+# 复建、上板和验收
+
+## 准备
+
+用 Git 检出项目或解压本地生成的 `src-*.zip`，在空目录复建。核数和频率见 `BUILD.txt`。设备为 XC7Z020CLG484-2。实测使用 Windows 上的 Vivado 2026.1 和 WSL 2 Ubuntu 22.04。Vivado 需安装 7 系列、Zynq-7000、MIG、Processing System 7 和 Clocking Wizard 支持。Windows 和 WSL 共用项目目录，工具路径可按本机调整。
+
+WSL 的 `scripts/env.sh` 使用 `riscv64-unknown-linux-gnu-` 前缀。已测 Xuantie-900 Linux V3.0.2 GCC 14.1.1，放在 `/opt/toolchain/Xuantie-900-gcc-linux-*/bin`。RV32 的 libgcc 来自支持 rv32imfd/ilp32d 的 `riscv64-unknown-elf-gcc` 多库工具链。需准备 make、gcc、g++、binutils、bison、flex、bc、libssl-dev、libelf-dev、libncurses-dev、rsync、perl、python3、patch、curl、xz-utils、cpio、gzip、bzip2、device-tree-compiler、qemu-user、iverilog、verilator。实测 Verilator 4.038。编译器和 Vivado 本身不随项目打包。
+
+`scripts/sources.tsv` 固定 Linux 6.6.76、musl 1.2.5、BusyBox 1.36.1、riscv-tests 与 Berkeley SoftFloat 的归档和 SHA-256。本地 `sources/` 可选配对应源码包。可用 `MC_MIRROR` 指向该目录。缺失的归档由 `scripts/fetch.sh` 下载并校验。依赖保留各自的许可证和版权声明。Dhrystone 的移植代码和许可证位于 `sw/dhry/`。
+
+## 构建 RISC-V 镜像
+
+在 WSL 的项目根目录执行。以下从 BUILD.txt 读取与位流相同的核心数和时钟。编译和仿真的临时目录要放在 WSL 本地文件系统，路径避免空格。不同实验使用不同 MC_BUILD。
+
+```bash
+export MC_BUILD=$HOME/morecore-rebuild
+export MC_MIRROR="$PWD/sources"
+export N=$(sed -n 's/^N=\([0-9]*\)$/\1/p' BUILD.txt)
+export CORE_HZ=$(sed -n 's/^CORE_HZ=\([0-9]*\)$/\1/p' BUILD.txt)
+export JOBS=2
+FP_ROUNDS=500000 bash scripts/rebuild.sh
+N=$N bash scripts/boot_sim.sh
+```
+
+脚本构建内核、musl、BusyBox、硬浮点用户程序、Dhrystone、裸机测试和 DTB。Linux 采用相同的 SMP 镜像和 32 核上限，设备树决定实际在线数量。默认 `Image32` 用 100 Hz 节拍。另一个 `Image32-25` 使用 `sw/hz25.patch` 加入 25 Hz 选项，保持时钟源、timebase-frequency 和基准计时方式相同。降低调度中断频率有利于吞吐量，也会改变交互延迟。
+
+完整启动仿真用 Verilator 运行 CPU、缓存和 Linux。外部内存采用按整行应答的同步模型。另用 Icarus Verilog 的 `bash scripts/bridge_test.sh` 检查 GP0 分页、异步时钟、AXI 独立握手和背压、脏行逐字回写与读回、双核启动、BRESP 错误。真实 MIG、布线和物理存储须在板上复测。
+
+运行 `source scripts/env.sh` 后，可用 `"$B/bin/mc-gcc" -O2 hello.c -o hello` 交叉编译独立程序。工具会选择 RV32IMAFD、ilp32d 和静态 musl。用 `qemu-riscv32 ./hello` 做基本软件检查，再通过 Notebook 的 `mc.put()` 传入 PL 内存，例如 `mc.put(open('hello','rb').read(), 'hello')` 和 `print(mc.run('chmod 755 /tmp/hello && /tmp/hello'))`。该路径适合小程序。传入较大程序可在 `scripts/images.py` 的文件列表中添加文件，再重建 initramfs 和 DTB。
+
+## 生成硬件
+
+从开发板提供的 `ch32_ac880_ddr_test` 工程导入 `mig_b.prj`，脚本支持传文件路径或父目录。它只接受 SHA-256 与已验证配置一致的文件，已有文件不覆盖。该文件、Vivado 生成的 IP 和厂商原始资料不进入 Git。构建 Linux 和 RTL 仿真无需 MIG。若要检查 DSP48E1 原语模型，可将 `VIVADO_VERILOG` 设置成 Vivado 安装目录下的 `data/verilog/src` 路径并执行 `bash scripts/logic_test.sh`。
+
+```bash
+python3 scripts/import_mig.py /path/to/ch32_ac880_ddr_test
+```
+
+在 Vivado 2026.1 命令行或已设置 Vivado 环境的 PowerShell 中执行。首次生成 IP 时请用独立的新工作目录，避免覆盖现有项目。
+
+```powershell
+$harts = ((Select-String -Path BUILD.txt -Pattern '^N=[0-9]+$').Line -split '=')[1]
+vivado -mode batch -source board/ip.tcl
+vivado -mode batch -source board/build.tcl -tclargs $harts rebuilt
+```
+
+`build.tcl` 在 `build/运行名/source` 冻结该次综合的 RTL、Tcl、约束和 MIG 配置。顶层包括 PS、GP0、时钟、MIG 和全部处理器。布线完成后生成 `reports/运行名`，建立或保持时间为负时不生成交付位流。在 WSL 中复核并打包。
+
+```bash
+python3 scripts/implementation.py reports/rebuilt
+python3 scripts/package.py rebuilt --name retest --tick 25 --hz "$CORE_HZ"
+bash release/retest/run.sh verify
+```
+
+交付包只接受通过检查的实现、相同核数和频率的 DTB、两个正确节拍的内核和 ilp32d 程序。重新实现可能因 Vivado 版本、布局与时间戳得到不同位流和时序。每次重建都应复核本次报告。
+
+## 板上验收
+
+运行 `python3 scripts/notebook.py` 会生成 `release/MoreCore/` 供 Jupyter 使用。通过 SSH 把运行包传给 PYNQ 后在 ARM 上解压。下面操作会重配 PL 并写遍 256 MiB PL DDR。仅用于准备好替换当前 PL 内容的场景。无需更改 PS 启动配置或重启 PYNQ。
+
+```bash
+cd ~/morecore/retest
+set -o pipefail
+sudo bash run.sh load
+sudo bash run.sh test | tee verify.log
+sudo python3 -u qualify.py --tick 100 --repeat 15 --stress --single | tee linux100.log
+```
+
+测试完成后 PL Linux 保持运行。通过 `sudo python3 guest.py 'uname -a'` 执行单条命令，或用 `sudo ./mcctl console` 连接。需要再测 25 Hz 时，先在 PL 内正常关机，待 ARM 控制台退出后 `sudo ./mcctl stop`，接着运行 `sudo python3 -u qualify.py --tick 25 --repeat 15 --single | tee linux25.log`。
+
+## 独立核算
+
+在 WSL 对板上原始日志执行以下命令，调整名称以对应版本。
+
+```bash
+b=reports/board/retest   # 日志以 retest-verify.log、retest-h100.log 和 retest-h25.log 命名
+python3 scripts/score.py --require 1027 --clock "$b-verify.log" --csv /tmp/mc.csv \
+  "$b-verify.log" "$b-h100.log" "$b-h25.log"
+python3 scripts/mulscore.py "$b-verify.log"
+```
+
+脚本检查每个进程的 CPU 编号、最终校验、共同运行区间和时长。每个进程的计时必须至少两秒，所有处理器必须有共同重叠区间。Linux 用 CLOCK_MONOTONIC_RAW，ARM 同时记录外部时间。裸机按 PL 周期计数并用 ARM 实测频率换算。禁用 LTO、函数内联和跨过程常量传播，保留常规字符串函数与独立编译单元。多核分数使用完整的墙钟跨度，单线程、裸机和 Linux 结果分列。基准程序显示到小数点后三位时截断，脚本依据原始时间戳复算并四舍五入。
+
+乘法微基准每个 hart 做 2,048,000 轮，每轮 256 条 MUL，八条独立依赖链。程序用 Python 大整数预先计算结果，并在所有 hart 结束后逐一核对。另用 11,556 对输入测试乘法高低半部及除法、取余，用 320 个操作数各测 32 种移位量和六种指令。浮点向量由 `scripts/fpboard.sh` 生成，含 SoftFloat 预期结果和五位异常标志。板上加载的是原生浮点操作码、输入数据及预期值，所有 hart 都要在硬件上执行并核对。架构仿真额外测试保留编码的拒绝行为。
+
+
+`scripts/pipecheck.sh` 把同一段与地址无关的机器码送到 QEMU 和每个硬件核心。默认包含 64 个混合指令块，每块重复 16 次，使用连续读写同一寄存器、字节及半字存取、乘除法、分支和立即消费链接寄存器的跳转。最终每核与 QEMU 比较 16 KiB 快照。可通过 `PIPE_SEED` 指定其他随机种子。
