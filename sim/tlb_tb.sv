@@ -98,7 +98,7 @@ module tlb_tb;
         // a previously idle hart becomes the first hart to invalidate.
         while(dut.serial!=16'hffff) flush(1);
         flush(1);
-        if(!dut.sweeping || dut.generation[1]!==0) $fatal(1,"wrap");
+        if(!dut.sweeping || dut.current_epoch!==0 || dut.local_epoch!==0) $fatal(1,"wrap");
         leaf=32'h2000b8db;
         check_page(2,28'h2e734,0,2);
         repeat(4096) @(negedge clk);

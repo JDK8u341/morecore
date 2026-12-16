@@ -17,7 +17,7 @@ qemu-riscv32 ./qemu.elf > pipe.dat
 [[ $(stat -c%s pipe.dat) == "$bytes" ]]
 echo "QEMU golden, $blocks blocks x 16 passes, $bytes bytes checked per hart"
 sha256sum pipe.code pipe.dat
-for n in "${@:-${N:-22}}"; do
+for n in "${@:-${N:-24}}"; do
     [[ "$n" =~ ^[0-9]+$ && $n -ge 1 && $n -le 32 ]]
     ${CROSS_COMPILE}gcc "${flags[@]}" -DHARTS="$n" -DPIPE_ORACLE \
         -Wl,-T,"$MC/sw/bare.ld" "$MC/sw/mcheck.S" -o "pipe-$n.elf"

@@ -1,4 +1,4 @@
-module mc_fabric #(parameter N=14)(
+module mc_fabric #(parameter N=24)(
     input wire clk,reset,
     input wire [N-1:0] sel,irq,
     input wire [4:0] cmd,
@@ -9,6 +9,7 @@ module mc_fabric #(parameter N=14)(
     output reg [4*N-1:0] kind,
     output reg [31:0] result
 );
+    `include "link.svh"
     localparam G=(N+3)/4;
     reg [N-1:0] s1,i1,p1;
     reg [4*N-1:0] k1;
@@ -34,9 +35,12 @@ module mc_fabric #(parameter N=14)(
     wire [7:0] div_pending [0:DG-1],answers [0:DG-1];
     wire [527:0] div_inputs [0:DG-1];
     wire [31:0] div_out [0:DG-1];
+    // An idle service slot can carry an independent quotient in each
+    // pair of clusters. A blocked result remains valid until accepted.
+    wire grant=c1==IDLE;
     genvar h,u,d;
     for (d=0;d<DG;d=d+1) begin: unit
-        mc_cluster_div divide(.clk(clk),.reset(reset),.pending(div_pending[d]),
+        mc_cluster_div divide(.clk(clk),.reset(reset),.pending(div_pending[d]),.grant(grant),
             .operands(div_inputs[d]),.reply(answers[d]),.result(div_out[d]));
         if(2*d+1>=G) begin
             assign div_pending[d][7:4]=0;
@@ -48,15 +52,14 @@ module mc_fabric #(parameter N=14)(
         wire [263:0] inputs;
         assign div_pending[h/2][4*(h%2)+:4]=requests;
         assign div_inputs[h/2][264*(h%2)+:264]=inputs;
-        (* dont_touch="yes" *) reg [31:0] quotient;
         reg [3:0] completed;
         (* dont_touch="yes" *) reg [4:0] c2;
         (* dont_touch="yes" *) reg [9:0] x2;
         (* dont_touch="yes" *) reg [31:0] d2;
         always @(posedge clk) begin
-            c2<=c1; x2<=x1; d2<=d1;
-            quotient<=div_out[h/2];
-            completed<=reset ? 0 : answers[h/2][4*(h%2)+:4];
+            c2<=c1; x2<=x1;
+            d2<=grant ? div_out[h/2] : d1;
+            completed<=!reset && grant ? answers[h/2][4*(h%2)+:4] : 0;
             group_reply[h]<=replies[4*h]|replies[4*h+1]|replies[4*h+2]|replies[4*h+3];
         end
         for(u=0;u<4;u=u+1) begin: lane
@@ -67,7 +70,7 @@ module mc_fabric #(parameter N=14)(
                 mc_core hart(.clk(clk),.reset(reset),.sel(s2),.irq(i2),
                      .retire_phase(rp[ID]),
                      .div_req(requests[u]),.div_operands(inputs[66*u+:66]),
-                     .div_ack(completed[u]),.div_result(quotient),
+                     .div_ack(completed[u]),
                      .cmd(c2),.idx(x2),.din(d2),.pending(p[ID]),
                      .kind(k[4*ID+:4]),.dout(replies[ID]),.dirty());
             end else begin

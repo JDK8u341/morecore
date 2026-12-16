@@ -31,6 +31,10 @@ if [ "${SIM:-1}" = 1 ]; then
         iverilog -g2012 -s highcount_tb -o "$B/highcount" rtl/count.sv sim/highcount_tb.sv
         vvp "$B/highcount"
     fi
+    if [[ -f sim/div_tb.sv ]]; then
+        iverilog -g2012 -s div_tb -o "$B/div_tb" rtl/div.sv sim/div_tb.sv
+        vvp "$B/div_tb"
+    fi
     bash scripts/bridge_test.sh
     bash scripts/fptest.sh "${FP_ROUNDS:-10000}"
 fi

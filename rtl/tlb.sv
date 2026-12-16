@@ -2,7 +2,7 @@
 // the ordered controller. The high index bits partition its entries, giving
 // each hart 64 instruction, 32 read and 32 write translations. No entry is
 // reused for a more permissive access class than the page walk that filled it.
-module mc_tlb #(parameter N=14)(
+module mc_tlb #(parameter N=24)(
     input wire clk,reset,start,
     input wire [4:0] h,
     input wire [N-1:0] flush_mask,
@@ -18,15 +18,26 @@ module mc_tlb #(parameter N=14)(
     input wire mem_done,
     input wire [31:0] mem_result
 );
-    reg [15:0] generation [0:31];
-    reg [15:0] serial;
+    // The service port emits a single-hart or all-hart shootdown.
+    // Keep the latest local epoch in a RAM and reset only its valid
+    // vector on a global fence. A wrap additionally sweeps the whole RAM.
+    (* ram_style="distributed" *) reg [15:0] epochs [0:31];
+    reg [31:0] local_epoch;
+    reg [15:0] global_epoch,serial;
+    wire [15:0] current_epoch=local_epoch[h] ? epochs[h] : global_epoch;
+    wire [31:0] targets={{(32-N){1'b0}},flush_mask};
+    reg [4:0] target;
+    integer i;
+    always @* begin
+        target=0;
+        for(i=0;i<N;i=i+1) if(targets[i]) target=target|i[4:0];
+    end
     reg sweeping;
     reg [11:0] sweep;
-    integer i;
     always @(posedge clk) begin
         if(reset) begin
             serial<=0; sweep<=0; sweeping<=1;
-            for(i=0;i<32;i=i+1) generation[i]<=0;
+            local_epoch<=0; global_epoch<=0;
         end else begin
             if(sweeping) begin
                 sweep<=sweep+1;
@@ -34,16 +45,20 @@ module mc_tlb #(parameter N=14)(
             end
             if(|flush_mask) begin
                 serial<=serial+1;
-                for(i=0;i<N;i=i+1)
-                    if(flush_mask[i]) generation[i]<=serial+1;
-                // A wrap cannot revive an old translation. Bypass the RAM
-                // during a complete sweep and continue using the walker.
                 if(&serial) begin
+                    global_epoch<=0; local_epoch<=0;
                     sweep<=0; sweeping<=1;
-                    // Restart all local generation counters as well. A
-                    // long-idle hart can otherwise retain the next tag.
-                    for(i=0;i<32;i=i+1) generation[i]<=0;
+                end else if(&flush_mask) begin
+                    global_epoch<=serial+1;
+                    local_epoch<=0;
+                end else begin
+                    epochs[target]<=serial+1;
+                    local_epoch<=local_epoch | targets;
                 end
+`ifndef SYNTHESIS
+                if(!(&flush_mask) && |(targets & (targets-1)))
+                    $fatal(1,"expected a local or global TLB fence");
+`endif
             end
         end
     end
@@ -52,7 +67,7 @@ module mc_tlb #(parameter N=14)(
     wire [11:0] index={h,bank,va[16:12]};
     // SATP writes, SFENCE.VMA and remote shootdowns advance generations.
     // SUM and MXR never affect instruction permissions.
-    wire [33:0] identity={generation[h],va[31:17],supervisor,!execute && sum,!execute && mxr};
+    wire [33:0] identity={current_epoch,va[31:17],supervisor,!execute && sum,!execute && mxr};
     (* ram_style="block" *) reg [51:0] ram [0:4095];
     reg [51:0] q;
     reg [33:0] tag;

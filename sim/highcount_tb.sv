@@ -16,6 +16,7 @@ module highcount_tb;
         begin
             @(negedge clk);read=1;hart=id;
             @(negedge clk);
+            read=0; @(negedge clk);
             if(hi!==gold[id]) $fatal(1,"hart %0d expected %x, got %x",id,gold[id],hi);
             checks=checks+1;
             read=0;

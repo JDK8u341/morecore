@@ -1,4 +1,4 @@
-module mc_soc #(parameter N=14,L=17)(
+module mc_soc #(parameter N=24,L=17)(
     input wire clk,reset,
     input wire [31:0] entry,
     input wire tx_ready,rx_valid,

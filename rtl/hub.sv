@@ -1,7 +1,7 @@
 // Ordered service engine for precise exceptions, page walks, cache misses
 // and shared execution units. Independent integer pipelines never use this
 // path for an ordinary arithmetic, branch, or cache-hit load/store.
-module mc_hub #(parameter N=14)(
+module mc_hub #(parameter N=24)(
     input wire clk,reset,init_done,
     input wire [31:0] entry,
     input wire [N-1:0] pending,
@@ -43,7 +43,7 @@ module mc_hub #(parameter N=14)(
     reg [3:0] req;
     reg [N-1:0] mask,sleeping,skip;
     reg [2:0] delay_count;
-    reg [31:0] va,pa,rs1,rs2,instret,a0,a1,a2,a6,a7;
+    reg [31:0] va,rs1,rs2,instret,a0,a1,a2,a6,a7;
     wire [31:0] instret_hi;
     mc_high_counts #(.N(N)) high_words(
         .clk(clk),.reset(reset),.phase_in(retire_phase),.read(state==GET && cnt==6),
@@ -128,8 +128,19 @@ module mc_hub #(parameter N=14)(
     wire [2:0] walker_op;
     wire [27:0] walker_addr;
     wire [31:0] walker_data;
-    wire [N-1:0] flush_mask=state!=FENCE_OUT ? {N{1'b0}} :
-                fence==3 ? {N{1'b1}} : fence==2 ? who : {N{1'b0}};
+    // Advance the shared TLB epoch while the GPR response issues.
+    // No request can be selected between FENCE_OUT and RESUME.
+    reg [N-1:0] flush_mask;
+    always @(posedge clk) begin
+        flush_mask<=0;
+        if(!reset && state==FENCE_OUT) begin
+            if(fence==3) flush_mask<='1;
+            if(fence==2) flush_mask<=who;
+        end
+`ifndef SYNTHESIS
+        if(!reset && |flush_mask && walk_start) $fatal(1,"TLB flush overlaps translation");
+`endif
+    end
     mc_tlb #(.N(N)) translations(
         .h(h),.flush_mask(flush_mask),
         .clk(clk),.reset(reset),.start(walk_start),.va(walk_va),.satp(satp),
@@ -274,24 +285,33 @@ module mc_hub #(parameter N=14)(
               GET: begin
                   cnt<=cnt+1;
                   case(cnt)
-                    5: pc<=result;
+                    // The hart and its stopped request have already been
+                    // stable across the two registered response stages.
+                    4: req<=selected_kind;
+                    5: begin
+                        pc<=result;
+                        if(req==FETCH) begin
+                            ins<=0; resume_pc<=result; translate(result,2,IFETCH);
+                        end
+                    end
                     6: begin ins<=result; resume_pc<=pc; end
-                    7: begin va<=result; rd<=ins[11:7]; end
-                    8: begin pa<=result; f1<=fq; req<=selected_kind; end
-                    9: begin
-                        f2<=fq; instret<=ins[27] ? instret_hi : result;
+                    7: begin
+                        va<=result; rd<=ins[11:7];
                         case(req)
-                          FETCH: translate(pc,2,IFETCH);
-                          TRANSLATE_R,TRANSLATE_W: translate(va,{1'b0,req==TRANSLATE_W},DMAP);
-                          READ_LINE,OWN_LINE: begin
-                              address<=pa[27:0]; operation<=req==OWN_LINE ? REFILL_X : REFILL_D;
-                              go<=1; state<=REFILL;
-                          end
+                          TRANSLATE_R,TRANSLATE_W: translate(result,{1'b0,req==TRANSLATE_W},DMAP);
                           INTERRUPT: exception(32'hffffffff,0);
-                          BAD_PC: exception(0,{va[31:1],1'b0});
+                          BAD_PC: exception(0,{result[31:1],1'b0});
                           default: ;
                         endcase
                     end
+                    8: begin
+                        f1<=fq;
+                        if(req==READ_LINE || req==OWN_LINE) begin
+                            address<=result[27:0]; operation<=req==OWN_LINE ? REFILL_X : REFILL_D;
+                            go<=1; state<=REFILL;
+                        end
+                    end
+                    9: begin f2<=fq; instret<=ins[27] ? instret_hi : result; end
                     10: f3<=fq;
                     12: begin rs1<=result; a0<=result; end
                     13: begin rs2<=result; a1<=result; if(!is_ecall) state<=DECODE; end

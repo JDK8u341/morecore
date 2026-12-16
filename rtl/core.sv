@@ -12,7 +12,6 @@ module mc_core(
     output reg div_req,
     output wire [65:0] div_operands,
     input wire div_ack,
-    input wire [31:0] div_result,
     output reg pending,
     output wire retire_phase,
     output reg [3:0] kind,
@@ -63,8 +62,13 @@ module mc_core(
     reg uses_a,uses_b;
     wire dep_x=xd!=0 && ((uses_a && rs1==xd) || (uses_b && rs2==xd));
     wire dep_m=md!=0 && ((uses_a && rs1==md) || (uses_b && rs2==md));
+    // A store does not change rs1. Two accesses sharing the base
+    // and the two low displacement bits are guaranteed to use different
+    // BRAM rows whenever any of displacement bits 6:2 differ.
+    wire disjoint=xi[19:15]==rs1 && xi[8:7]==di[21:20] &&
+                  {xi[26:25],xi[11:9]}!=di[26:22];
     // Avoid same-address block RAM read/write even with disjoint byte masks.
-    wire stall=dhit && dv && ((xv && ((dep_x && (xload || xmul || xlate || xjump)) || (xstore && op==LD))) ||
+    wire stall=dhit && dv && ((xv && ((dep_x && (xload || xmul)) || (xstore && op==LD && !disjoint))) ||
                          (mv && dep_m && (mload || mmul)));
     wire run=sel && cmd==RUN;
     wire flush=sel && cmd==FLUSH;
@@ -79,7 +83,7 @@ module mc_core(
         // Sv32 translation preserves the 4 KiB page offset. Reuse the
         // local PC for the set to avoid broadcasting a high-fanout decoder.
         if(sel && cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<=din;
-        if(!stall) qi<=ic[fpc[11:2]];
+        if(active && !stall) qi<=ic[fpc[11:2]];
         if(sel && cmd==ITAG) itag[req_pc[11:6]]<={priv,req_pc[31:12]};
         if(!stall) begin
             qhit<=ival && itag[fpc[11:6]]=={priv,fpc[31:12]};
@@ -104,9 +108,12 @@ module mc_core(
     (* ram_style="distributed" *) reg [31:0] rf [0:31];
     integer k;
     initial for(k=0;k<32;k=k+1) rf[k]=0;
-    wire extwr=sel && cmd==WRREG && idx[4:0]!=0;
+    // The local divider can complete via the normal externally written
+    // GPR port. It borrows a slot only when the command bus is idle.
+    wire extwr=(sel && cmd==WRREG) || div_ack;
+    wire [4:0] wridx=extwr ? (div_ack ? req_ins[11:7] : idx[4:0]) : wd;
     always @(posedge clk) begin
-        if(extwr || (wv && wd!=0)) rf[extwr ? idx[4:0] : wd]<=extwr ? din : wr;
+        if((extwr || wv) && wridx!=0) rf[wridx]<=extwr ? din : wr;
     end
     // Do the two RF accesses in D. Forward a simultaneous W write here
     // so that a dependent X instruction always observes the newer value.
@@ -119,8 +126,9 @@ module mc_core(
     end
     // Resolve priority once in decode. Each X-stage bit now needs
     // four data inputs and two select bits, fitting one LUT6.
-    wire [31:0] a=fa[1] ? (fa[0] ? wr : tr) : (fa[0] ? ma : ra);
-    wire [31:0] b=fb[1] ? (fb[0] ? wr : tr) : (fb[0] ? ma : rb);
+    wire [31:0] mfwd;
+    wire [31:0] a=fa[1] ? (fa[0] ? wr : tr) : (fa[0] ? mfwd : ra);
+    wire [31:0] b=fb[1] ? (fb[0] ? wr : tr) : (fb[0] ? mfwd : rb);
 
     reg [31:0] imm;
     reg fast;
@@ -187,19 +195,30 @@ module mc_core(
 `ifndef SYNTHESIS
     reg [29:0] qtarget,dtarget,xtarget,mtarget;
 `endif
+    wire [4:0] ftag=fpc[15:11];
+    wire [4:0] wtag=mpc[15:11];
+    reg [1:0] qstate,dstate,xstate,mstate;
+    wire same=pvalid && pq[33:30]==ftag[3:0];
+    wire [1:0] toward=mstate==3 ? 2'd3 : mstate+1'b1;
+    wire [1:0] away=mstate==0 ? 2'd0 : mstate-1'b1;
+    wire [1:0] new_state=mjump ? 2'd3 : !mbranch ? 2'd0 : mtaken ? toward : away;
+    always @(posedge clk) begin
+        if(!stall) begin qstate<=same ? pq[35:34] : 2'd1; dstate<=qstate; end
+        xstate<=dstate; mstate<=xstate;
+    end
     wire train=mv && !mmiss && !mslow && (mbranch || mjump || mpred);
-    wire predict=pvalid && pq[35] && pq[34:30]==fpc[15:11];
+    wire predict=pq[35] && same;
     wire mredirect=!mmiss && ((mtaken!=mpred) || (mpred && ma[31:2]!=xpc[31:2]));
     wire [31:0] fallthrough={mlink,2'b0};
     integer bt;
     initial for(bt=0;bt<512;bt=bt+1) btb[bt]=0;
     always @(posedge clk) begin
-        if(train) btb[mpc[10:2]]<={mtaken,mpc[15:11],ma[31:2]};
+        if(train) btb[mpc[10:2]]<={new_state,wtag[3:0],ma[31:2]};
         if(!stall) begin
             // Fetch the prediction one beat ahead so a taken prediction
             // needs no bubble. Do not use the entry on a redirected fetch
             // or a simultaneous write to the same BRAM address.
-            pq<=btb[seq_pc[8:0]];
+            if(active) pq<=btb[seq_pc[8:0]];
             pvalid<=active && !predict && !(train && mpc[10:2]==seq_pc[8:0]);
             qpred<=predict;
             dpred<=qpred;
@@ -229,18 +248,21 @@ module mc_core(
     end
     // The address adder feeds M directly.
     wire [31:0] late_result=mi[14] ? logic_value : {31'd0,mlt};
+    assign mfwd=mjump ? fallthrough : mlate ? late_result : ma;
     reg signed [32:0] mx,my;
     (* use_dsp="yes" *) reg signed [65:0] prod;
     reg tbadpc;
     always @(posedge clk) begin
-        mx<={a[31] && (xshift ? xi[14] && xi[30] : !xi[13] || !xi[12]),a};
-        my<=xshift ? {1'b0,scale} : {xi[13] ? 1'b0 : b[31],b};
+        if(xv && xmul) begin
+            mx<={a[31] && (xshift ? xi[14] && xi[30] : !xi[13] || !xi[12]),a};
+            my<=xshift ? {1'b0,scale} : {xi[13] ? 1'b0 : b[31],b};
+        end
         mhi<=xshift ? xi[14] && |rhs[4:0] : |xi[13:12];
         thi<=mhi;
         prod<=mx*my;
         ma<=sum; ms<=b; mi<=xi; mpc<=xpc; md<=xd;
         mload<=xload; mstore<=xstore; mmul<=xmul; mmiss<=xmiss || ic_flush; mslow<=xslow;
-        ta<=ma; ts<=ms; tr<=mjump ? fallthrough : mlate ? late_result : ma;
+        ta<=ma; ts<=ms; tr<=mfwd;
         ti<=mi; tpc<=mpc; td<=md;
         tload<=mload; tstore<=mstore; tmul<=mmul; tmiss<=mmiss || ic_flush; tslow<=mslow;
         tbadpc<=!mmiss && mtaken && ma[1];
@@ -344,7 +366,11 @@ module mc_core(
     wire [3:0] we1=fill ? {4{fill_way}} : (hit1 ? enables : 4'h0);
     always @(posedge clk) begin
         stolen<=drain;
-        q0<=dc0[di_addr]; q1<=dc1[di_addr];
+        // Disable both data read ports outside of loads and snoop drains.
+        // Writes use independent byte enables on the other BRAM port.
+        if(drain || (mv && mload)) begin
+            q0<=dc0[di_addr]; q1<=dc1[di_addr];
+        end
         if(we0[0]) dc0[dw_addr][7:0]<=dw_data[7:0];
         if(we0[1]) dc0[dw_addr][15:8]<=dw_data[15:8];
         if(we0[2]) dc0[dw_addr][23:16]<=dw_data[23:16];
@@ -410,7 +436,6 @@ module mc_core(
                 kind<=kind==OWN_LINE ? TRANSLATE_W : TRANSLATE_R;
             if(div_ack) begin
                 div_req<=0; active<=1;
-                wv<=1; wd<=req_ins[11:7]; wr<=div_result;
             end
             if(run) begin
                 active<=1; pending<=0; fpc<=din; priv<=idx[0];
@@ -437,6 +462,8 @@ module mc_core(
     always @(posedge clk) if(!reset) begin
         if(probe_valid && sel && (probed || cmd==EVICT || cmd==DTAG))
             $fatal(1,"overlapping tag commands");
+        if(div_ack && (active || wv || !div_req || cmd!=IDLE))
+            $fatal(1,"divider completion conflict");
         if(div_ack && fpc!=req_pc+4) $fatal(1,"divider resume");
         if(qv && fpc!=(qpred ? {qtarget,2'b0} : qpc+4)) $fatal(1,"fetch invariant");
         if(mv && (mjump || mbranch) && !mmiss && {mlink,2'b0}!=mpc+4) $fatal(1,"link PC");

@@ -12,23 +12,26 @@ module mc_high_counts #(parameter N=24)(
     reg [4:0] scan;
     reg clearing;
     reg [31:0] phase;
-    wire [4:0] slot=read && !clearing ? hart : scan;
+    // Separate selection from the LUTRAM read, carry chain and update.
+    // A request on GET cycle six supplies hi by the end of cycle seven.
+    reg [4:0] slot;
+    reg update,fetch,clear_slot;
     wire [31:0] old_count=upper[slot];
     wire changed=old_count[0]!=phase[slot];
     wire [31:0] next_count=old_count+1;
     always @(posedge clk) begin
         if(reset) begin
-            scan<=0; clearing<=1; phase<=0;
+            scan<=0; clearing<=1; phase<=0; update<=0; fetch<=0;
         end else begin
             phase<={{(32-N){1'b0}},phase_in};
             if(clearing || !read) scan<=scan+1;
-            if(clearing) begin
-                upper[slot]<=0;
-                if(&scan) clearing<=0;
-            end else begin
-                if(changed) upper[slot]<=next_count;
-                if(read) hi<=changed ? next_count : old_count;
-            end
+            slot<=read && !clearing ? hart : scan;
+            clear_slot<=clearing;
+            update<=1;
+            fetch<=read && !clearing;
+            if(clearing && &scan) clearing<=0;
+            if(update && (clear_slot || changed)) upper[slot]<=clear_slot ? 0 : next_count;
+            if(fetch) hi<=changed ? next_count : old_count;
         end
     end
 endmodule

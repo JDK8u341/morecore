@@ -87,3 +87,5 @@ python3 scripts/mulscore.py "$b-verify.log"
 `scripts/pipecheck.sh` 把同一段与地址无关的机器码送到 QEMU 和每个硬件核心。默认包含 64 个混合指令块，每块重复 16 次，使用连续读写同一寄存器、字节及半字存取、乘除法、分支和立即消费链接寄存器的跳转。最终每核与 QEMU 比较 16 KiB 快照。可通过 `PIPE_SEED` 指定其他随机种子。
 
 `scripts/recall.sh` 检查同组缓存行的回写。每个 hart 写两条相距 128 KiB 的行，随后偶数核、奇数核依次交叉读回，所有核心再检查自己的数据。64 轮中每轮更换数据，每行完整验证 16 个字。这个测试会同时触发本核脏行换出和远端脏行回收，并让多条地址竞争同一 L2 位置。
+
+可在已编译仿真器后执行 `N=2 LATENCY=4 LATENCY_SPREAD=128 LATENCY_SEED=37 bash scripts/recall.sh`。此例对每次外部存储请求施加 4 到 131 周期的延迟，使用确定性伪随机序列。多核仿真会检查至少出现一次本地与远端两条脏行同时需要回写的情况。设置 `LATENCY_SPREAD=0` 使用固定延迟。

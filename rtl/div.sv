@@ -28,6 +28,7 @@ module mc_div(
             prepare<=0;
             if(divisor==0) begin rem<=quot; quot<='1; steps<=1; end
             else if(quot<divisor) begin rem<=quot; quot<=0; steps<=1; end
+            else if(!(|quot[31:4])) begin quot<={quot[3:0],28'd0}; steps<=5; end
             else if(!(|quot[31:8])) begin quot<={quot[7:0],24'd0}; steps<=9; end
             else if(!(|quot[31:16])) begin quot<={quot[15:0],16'd0}; steps<=17; end
             else if(!(|quot[31:24])) begin quot<={quot[23:0],8'd0}; steps<=25; end
@@ -47,6 +48,7 @@ endmodule
 // Register the two local 4:1 muxes before the final operand selection.
 module mc_cluster_div(
     input wire clk,reset,
+    input wire grant,
     input wire [7:0] pending,
     input wire [527:0] operands,
     output reg [7:0] reply,
@@ -57,30 +59,26 @@ module mc_cluster_div(
     reg [7:0] owner,mask;
     wire [7:0] candidates=|(pending & mask) ? pending & mask : pending;
     wire [7:0] chosen=candidates & (~candidates+1'b1);
+    (* keep="yes" *) wire [1:0] lane;
+    assign lane={|(owner & 8'hcc),|(owner & 8'haa)};
     reg [65:0] args,lo,hi;
     wire done;
     wire [31:0] value;
     mc_div divider(.clk(clk),.reset(reset),.start(state==START),
         .a(args[31:0]),.b(args[63:32]),.op(args[65:64]),.done(done),.result(value));
     always @(posedge clk) begin
-        reply<=0;
-        if(reset) begin state<=PICK; mask<='1; owner<=0; end
+        if(grant) reply<=0;
+        if(reset) begin state<=PICK; mask<='1; owner<=0; reply<=0; end
         else case(state)
           PICK: if(|pending) begin
               owner<=chosen; mask<=~(chosen | (chosen-1'b1)); state<=SELECT;
           end
           SELECT: begin
-              case(owner[3:0])
-                1: lo<=operands[0+:66];
-                2: lo<=operands[66+:66];
-                4: lo<=operands[132+:66];
-                default: lo<=operands[198+:66];
-              endcase
-              case(owner[7:4])
-                1: hi<=operands[264+:66];
-                2: hi<=operands[330+:66];
-                4: hi<=operands[396+:66];
-                default: hi<=operands[462+:66];
+              case(lane)
+                0: begin lo<=operands[0+:66]; hi<=operands[264+:66]; end
+                1: begin lo<=operands[66+:66]; hi<=operands[330+:66]; end
+                2: begin lo<=operands[132+:66]; hi<=operands[396+:66]; end
+                3: begin lo<=operands[198+:66]; hi<=operands[462+:66]; end
               endcase
               state<=CHOOSE;
           end

@@ -22,6 +22,7 @@ int main(int argc,char **argv) {
     Vmc_soc m;
     m.entry=setting("ENTRY",0x80000000);
     for(int i=1;i<argc;i++){
+        if(argv[i][0]=='+') continue; // Verilog plusarg
         char *name=nullptr;
         unsigned long addr=strtoul(argv[i],&name,0);
         assert(*name==':' && addr>=0x80000000 && addr<0x90000000);
@@ -33,6 +34,9 @@ int main(int argc,char **argv) {
     }
     const uint64_t max=setting("CYCLES",3000000),trace=setting("TRACE",~0ull);
     const int latency=setting("LATENCY",10);
+    const unsigned spread=setting("LATENCY_SPREAD",0);
+    uint32_t random_delay=setting("LATENCY_SEED",1);
+    assert(latency>0 && spread<1000000);
     int delay=0;
     bool error=false;
     uint32_t written=0,reads=0,stores=0,prev=0;
@@ -52,6 +56,10 @@ int main(int argc,char **argv) {
         if(!m.reset && m.dram_start){
             assert(delay==0);
             delay=latency;
+            if(spread) {
+                random_delay=random_delay*1664525u+1013904223u;
+                delay+=random_delay%spread;
+            }
             uint32_t *line=ram+(m.dram_addr<<4);
             if(m.dram_store){
                 assert(written==65535); written=0; memcpy(line,wr,64);stores++;

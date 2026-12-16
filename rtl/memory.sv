@@ -1,8 +1,9 @@
 // Central coherence sequencer. At most one hart may own a writable line.
-// A requester first evicts its own selected victim. Then a shared
-// probe recalls a dirty owner, or an exclusive probe invalidates all copies.
+// For a D refill send probes on consecutive cycles to disjoint sets of
+// harts. Both may return dirty data. The victim and the target still
+// drain in order, with a separate L2 lookup for each address.
 // An L2 eviction need not be inclusive: every read probes L1 before use.
-module mc_memory #(parameter N=14,L=17)(
+module mc_memory #(parameter N=24,L=17)(
     input wire clk,reset,
     input wire start,
     input wire [2:0] op,
@@ -30,15 +31,16 @@ module mc_memory #(parameter N=14,L=17)(
     `include "link.svh"
     localparam S_IDLE=0, S_PROBE=1, S_RESP=2, S_WAIT=3, S_OPEN=4,
         S_CHECK=5, S_DRAIN=6, S_FILL=7, S_TAG=8, S_READ=9, S_END=10,
-        S_COMPARE=11, S_UPDATE=12;
+        S_COMPARE=11, S_UPDATE=12, S_PEER=13;
     reg [3:0] state;
     reg [4:0] cnt;
     reg [2:0] operation;
     reg [27:0] a;
     reg [N-1:0] master;
-    reg first,recall;
+    reg first,recall,peer_dirty;
     reg [15:0] ppn;
-    wire [N-1:0] scope=first ? master : {N{1'b1}};
+    wire refill=operation==REFILL_D || operation==REFILL_X;
+    wire [N-1:0] scope=first ? master : refill ? ~master : {N{1'b1}};
     wire exclusive=operation==REFILL_X || operation==EXCLUSIVE;
     reg [31:0] update_value;
     wire update=state==S_UPDATE;
@@ -60,7 +62,9 @@ module mc_memory #(parameter N=14,L=17)(
         idx={a[11:6],4'd0}; din={16'd0,a[27:12]}; cmd=IDLE; sel=0;
         case(state)
           S_PROBE: begin cmd=first ? EVICT : exclusive ? PROBE_X : PROBE_S; sel=scope; end
+          S_COMPARE: if(first) begin cmd=exclusive ? PROBE_X : PROBE_S; sel=~master; end
           S_RESP: begin cmd=PROBE_RESULT; sel=scope; end
+          S_WAIT: if(first && cnt==LINK-1) begin cmd=PROBE_RESULT; sel=~master; end
           S_DRAIN: if(cnt<16) begin cmd=DRAIN; sel=scope; idx[3:0]=cnt[3:0]; end
           S_FILL: if(cnt>=2) begin
               cmd=operation==REFILL_I ? IWORD : DWORD;
@@ -91,9 +95,19 @@ module mc_memory #(parameter N=14,L=17)(
               if(cnt==0) begin
                   recall<=result[31];
                   ppn<=result[31] ? result[15:0] : a[27:12];
-                  if(!result[31] && first) begin first<=0; state<=S_PROBE; end
-                  else state<=S_OPEN;
+                  state<=first ? S_PEER : S_OPEN;
               end
+          end
+          S_PEER: begin
+              // A dirty victim takes precedence. Delay draining a second
+              // dirty line until the evicted line is safe in L2.
+              peer_dirty<=result[31];
+              if(!recall) begin first<=0; recall<=result[31]; end
+              state<=S_OPEN;
+`ifndef SYNTHESIS
+              if(result[31] && result[15:0]!=a[27:12]) $fatal(1,"peer replied for wrong page");
+              if(result[31] && recall && result[15:0]==ppn) $fatal(1,"two exclusive owners");
+`endif
           end
           S_OPEN: state<=S_CHECK;
           S_CHECK: if(l2_ready) begin
@@ -104,7 +118,9 @@ module mc_memory #(parameter N=14,L=17)(
               cnt<=cnt+1;
               if(cnt==15+LINK+1) begin
                   cnt<=0;
-                  if(first) begin first<=0; state<=S_PROBE; end
+                  if(first) begin
+                      first<=0; recall<=peer_dirty; ppn<=a[27:12]; state<=S_OPEN;
+                  end
                   else state<=(operation==LOAD || operation==EXCLUSIVE) ? S_READ : S_FILL;
               end
           end
@@ -118,4 +134,20 @@ module mc_memory #(parameter N=14,L=17)(
           default: state<=S_IDLE;
         endcase
     end
+
+`ifndef SYNTHESIS
+    // Verify that the coherence stress image actually exercises the
+    // path where two distinct dirty lines drain in succession.
+    integer pair_count;
+    always @(posedge clk) begin
+        if(reset) pair_count<=0;
+        else if(state==S_PEER && recall && result[31]) pair_count<=pair_count+1;
+    end
+    final begin
+        if($test$plusargs("check_pair")!=0) begin
+            $display("Double dirty recall events %0d",pair_count);
+            if(pair_count==0) $fatal(1,"no simultaneous dirty pair exercised");
+        end
+    end
+`endif
 endmodule

@@ -1,7 +1,7 @@
 // All crossings between the 100 MHz memory/GP0 domain and the core
 // domain use XPM handshakes or asynchronous FIFOs. A dual-port RAM
 // transfers line data under control of the request and reply handshakes.
-module mc_bridge #(parameter N=14)(
+module mc_bridge #(parameter N=24)(
     input wire clk,core_clk,reset,calib,
     input wire commit,read,
     input wire [12:0] wa,ra,
