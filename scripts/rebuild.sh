@@ -36,6 +36,8 @@ if [ "${SIM:-1}" = 1 ]; then
         iverilog -g2012 -s priv_tb -o "$B/priv_tb" rtl/priv.sv sim/priv_tb.sv
         vvp "$B/priv_tb"
     fi
+    iverilog -g2012 -s l2_tb -o "$B/l2bench" rtl/l2.sv sim/l2_tb.sv
+    vvp "$B/l2bench"
     bash scripts/bridge_test.sh
     bash scripts/fptest.sh "${FP_ROUNDS:-10000}"
 fi

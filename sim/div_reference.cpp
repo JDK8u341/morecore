@@ -27,6 +27,8 @@ static void run(uint32_t a,uint32_t b,unsigned op) {
     uint32_t ref=y ? uint32_t(op&2 ? x%y : x/y) : (op&2 ? a : UINT32_MAX);
     d.a=a; d.b=b; d.op=op; d.start=1; step();
     d.start=0;
+    // The caller may immediately reuse the input operands.
+    d.a=~a; d.b=~b; d.op=op^3;
     unsigned wait=0;
     while(!d.done && wait<36) { step(); ++wait; }
     if(!d.done || d.result!=ref || !wait) {

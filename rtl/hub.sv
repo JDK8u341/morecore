@@ -35,7 +35,7 @@ module mc_hub #(parameter N=26)(
        WALK=8,MAP_PAGE=9,REFILL=10,WAIT_PRIV=11,FAULT=13,
        FENCE_OUT=14,GPR=15,GPR2=16,RESUME=17,ATOM_START=18,ATOM_READ=19,
        STORE_END=20,FP_WAIT=21,FP_MEM=22,FP_READ=23,FP_STORE=24,FP_SAVE=25,
-       ATOM_ALU=26,FP_MARK=27,FP_EXEC=28,UA_BEGIN=29,UA_READ=30,UA_MERGE=31,
+       ATOM_ALU=26,FP_EXEC=28,UA_BEGIN=29,UA_READ=30,UA_MERGE=31,
        UA_STORE=32,UA_NEXT=33,UA_END=34,ARB1=35,ARB2=36,ARB3=37,ATOM_CHECK=38;
     localparam IFETCH=0,DMAP=1,ATOMIC=2,FPMEM=3,UA_LOW=4,UA_HIGH=5;
     reg [5:0] state,cnt;
@@ -44,7 +44,7 @@ module mc_hub #(parameter N=26)(
     reg [N-1:0] mask,sleeping,skip;
     reg [2:0] delay_count;
     reg [31:0] va,rs1,rs2,instret,a0,a1,a2,a6,a7;
-    wire [31:0] instret_hi;
+    wire [55:0] instret_hi;
     mc_high_counts #(.N(N)) high_words(
         .clk(clk),.reset(reset),.phase_in(retire_phase),.read(state==GET && cnt==6),
         .hart(h),.hi(instret_hi));
@@ -78,7 +78,31 @@ module mc_hub #(parameter N=26)(
     wire is_sc=fn==3;
     wire is_fpstore=op==7'h27;
     wire wide=ins[12];
-    wire is_ecall=ins==32'h00000073;
+    // Decode constants as INS returns. The entire register transaction
+    // sees the same decode, even while result carries a later operand.
+    reg is_ecall,early_system,no_gpr,fp_fast;
+    reg is_break,is_sret,is_wfi,is_sfence,is_csr,amo_bad;
+    reg should_wake;
+    always @(posedge clk) begin
+        if(state==GET && cnt==6) begin
+            is_ecall<=result==32'h00000073;
+            early_system<=result[6:0]==7'h0f ||
+                (result[6:0]==7'h73 && result[14:12]==0 && result!=32'h00000073);
+        end
+        is_break<=ins==32'h00100073;
+        is_sret<=ins==32'h10200073;
+        is_wfi<=ins==32'h10500073;
+        is_sfence<=ins[31:25]==7'h09 && ins[11:7]==0;
+        is_csr<=ins[14:12]!=0;
+        amo_bad<=ins[14:12]!=2 || (is_lr && ins[24:20]!=0);
+        should_wake<=|(wakeup & who);
+        no_gpr<=(req==ASSIST && (op==7'h07 || op==7'h27 ||
+                (op==7'h2f && is_lr) ||
+                (op==7'h73 && !is_ecall && (ins[14] || ins[19:15]==0)))) ||
+                (req==UNALIGNED && op==7'h03);
+        fp_fast<=req==ASSIST && ((op[6:4]==3'b100 && op[1:0]==3) ||
+                      (op==7'h53 && fn!=26 && fn!=30));
+    end
 
     // Shared private floating-point state, indexed by hart and architectural
     // register number. The bank has no path to ARM software.
@@ -86,10 +110,31 @@ module mc_hub #(parameter N=26)(
     reg [63:0] fq,f1,f2,f3,fout;
     reg [4:0] flags;
     reg fp_changed,upper;
+    // The FPU captures its operands and rounding mode at FP_EXEC.
+    // Use the idle service bus and floating register read port for
+    // a different waiting hart. This is a hint, never a grant. PICK
+    // rechecks the winner and the actual request must still be ASSIST.
+    reg [N-1:0] peek_target;
+    reg [4:0] peek_h;
+    reg [3:0] step;
+    reg [31:0] peek_pc,peek_ins;
+    reg peek_ready,peek_valid,save_result;
+    wire peek_fp_on;
+    wire use_peek=peek_ready && |(winner & peek_target);
+    // Requests remain stable while stopped. Classify the read-ahead
+    // instruction alongside the three floating register accesses.
+    always @(posedge clk)
+        peek_valid<=peek_fp_on && kind[4*peek_h+:4]==ASSIST;
+    wire [6:0] peek_op=peek_ins[6:0];
+    wire [4:0] peek_fn=peek_ins[31:27];
+    wire peek_math=(peek_op[6:4]==3'b100 && peek_op[1:0]==3) ||
+                    (peek_op==7'h53 && peek_fn!=26 && peek_fn!=30);
     wire [4:0] fi=cnt==7 ? ins[19:15] : cnt==8 ? ins[24:20] : ins[31:27];
+    wire [4:0] pi=step==6 ? peek_ins[19:15] : step==7 ? peek_ins[24:20] : peek_ins[31:27];
+    wire [9:0] fp_read=state==FP_WAIT ? {peek_h,pi} : {h,fi};
     always @(posedge clk) begin
-        fq<=freg[{h,fi}];
-        if(state==FP_SAVE) freg[{h,ins[11:7]}]<=fout;
+        fq<=freg[fp_read];
+        if(state==FP_SAVE || save_result) freg[{h,ins[11:7]}]<=fout;
     end
     wire priv,sum,mxr,fp_on;
     // GET holds the hart index for at least seven clocks before DECODE.
@@ -116,7 +161,7 @@ module mc_hub #(parameter N=26)(
     wire [31:0] ret,nextpc,ret2;
     wire [2:0] priv_fence;
     mc_priv #(.N(N)) environment(
-        .clk(clk),.reset(reset),.h(h),.ticks(ticks),.pc(pc),.ins(ins),
+        .clk(clk),.reset(reset),.h(h),.peek_h(peek_h),.peek_fp_on(peek_fp_on),.ticks(ticks),.pc(pc),.ins(ins),
         .rs(rs1),.instret(instret),.a0(a0),.a1(a1),.a2(a2),.a6(a6),.a7(a7),
         .start(priv_start),.action(action),.cause(cause),.tval(tval),
         .fp_flags(flags),.fp_write(fp_changed),.irq(irq),.wakeup(wakeup),
@@ -237,6 +282,10 @@ module mc_hub #(parameter N=26)(
             9: begin cmd=RDREG; idx=12; end
             default: ;
           endcase
+          FP_WAIT: if(step<2 && |peek_target) begin
+              sel=peek_target;
+              cmd=step==0 ? INS : PC;
+          end
           MAP_PAGE: begin cmd=MAP; din={15'd0,writable,translated[27:12]}; end
           FENCE_OUT: case(fence)
             1: cmd=FLUSH_D;
@@ -254,7 +303,9 @@ module mc_hub #(parameter N=26)(
     end
 `ifndef SYNTHESIS
     reg [N-1:0] launched;
+    reg selected_peek;
     always @(posedge clk) begin
+        selected_peek<=!reset && state==PICK && |(winner & ~skip) && !halt && use_peek;
         if(reset) launched<=0;
         else begin
             if(state==PICK && |(winner & ~skip) && !halt) begin
@@ -262,6 +313,12 @@ module mc_hub #(parameter N=26)(
                 if((winner & pending)!=winner) $fatal(1,"grant without request");
                 launched<=winner;
             end
+            if(save_result && state!=RESUME) $fatal(1,"FP result write outside resume");
+            if(selected_peek && (state!=FP_EXEC || who!=peek_target || h!=peek_h ||
+                    !peek_math || !fp_on || selected_kind!=ASSIST || ins!=peek_ins || pc!=peek_pc))
+                $fatal(1,"FP read-ahead owner mismatch");
+            if(state==FP_WAIT && |(peek_target & who))
+                $fatal(1,"FP read-ahead collision");
             if(state==RESUME || state==ARB1) launched<=0;
         end
         if(!reset && priv_start && action==FP && state!=RESUME && state!=GPR)
@@ -281,7 +338,8 @@ module mc_hub #(parameter N=26)(
         end
     endtask
     always @(posedge clk) begin
-        priv_start<=0; walk_start<=0; go<=0;
+        priv_start<=0; walk_start<=0; go<=0; save_result<=0;
+        if(reset || state==PICK) peek_ready<=0;
         if(reset) begin
             ticks<=0; state<=INIT; cnt<=0; mask<='1; sleeping<=0;
             skip<=0; delay_count<=0; launch_secondary<=0;
@@ -304,8 +362,12 @@ module mc_hub #(parameter N=26)(
               PICK: if(|(winner & ~skip) && !halt) begin
                   who<=winner; h<=chosen; mask<=~(winner | (winner-1'b1));
                   sleeping<=sleeping & ~winner;
-                  cnt<=0; state<=GET;
-                  retire<=0; writeback<=0; write_pair<=0; fence<=0;
+                  cnt<=0;
+                  state<=use_peek ? FP_EXEC : GET;
+                  if(peek_ready) begin
+                      pc<=peek_pc; ins<=peek_ins; rd<=peek_ins[11:7]; req<=ASSIST;
+                  end
+                  retire<=use_peek; writeback<=0; write_pair<=0; fence<=0;
                   flags<=0; fp_changed<=0;
               end
               GET: begin
@@ -327,9 +389,7 @@ module mc_hub #(parameter N=26)(
                           TRANSLATE_R,TRANSLATE_W: translate(result,{1'b0,req==TRANSLATE_W},DMAP);
                           INTERRUPT: exception(32'hffffffff,0);
                           BAD_PC: exception(0,{result[31:1],1'b0});
-                          ASSIST: if(op==7'h0f ||
-                              (op==7'h73 && ins[14:12]==0 && !is_ecall))
-                              state<=DECODE;
+                          ASSIST: if(early_system) state<=DECODE;
                           default: ;
                         endcase
                     end
@@ -341,14 +401,11 @@ module mc_hub #(parameter N=26)(
                         end
                     end
                     9: begin
-                        f2<=fq; instret<=ins[27] ? instret_hi : result;
+                        f2<=fq; instret<=ins[27] ? instret_hi[55:24] : {instret_hi[23:0],result[7:0]};
                         // By now effective addresses, store FP data and
                         // both halves of instret are available. Dispatch
                         // operations that require no general register.
-                        if((req==ASSIST && (op==7'h07 || op==7'h27 ||
-                           (op==7'h2f && is_lr) ||
-                           (op==7'h73 && !is_ecall && (ins[14] || ins[19:15]==0)))) ||
-                           (req==UNALIGNED && op==7'h03)) begin
+                        if(no_gpr) begin
                             rs1<=0;
                             state<=DECODE;
                         end
@@ -358,8 +415,7 @@ module mc_hub #(parameter N=26)(
                         // A fused instruction or a register-only FP op
                         // has all three inputs now. FCVT from integer and
                         // FMV from integer still wait for the GPR port.
-                        if(req==ASSIST && ((op[6:4]==3'b100 && op[1:0]==3) ||
-                           (op==7'h53 && fn!=26 && fn!=30))) begin
+                        if(fp_fast) begin
                             if(decode_fp) begin
                                 resume_pc<=pc+4; retire<=1; state<=FP_EXEC;
                             end else exception(2,ins);
@@ -381,23 +437,23 @@ module mc_hub #(parameter N=26)(
                     7'h03,7'h23: if(req==UNALIGNED) translate(va,{1'b0,ua_write},UA_LOW);
                                  else exception(2,ins);
                     7'h73: begin
-                        if(ins[14:12]!=0) environment_call(CSR);
+                        if(is_csr) environment_call(CSR);
                         else if(is_ecall) begin
                             if(decode_priv) environment_call(SBI);
                             else exception(8,0);
-                        end else if(ins==32'h00100073) exception(3,pc);
-                        else if(ins==32'h10200073 && decode_priv) environment_call(SRET);
-                        else if(ins==32'h10500073 && decode_priv) begin
-                            if(|(wakeup & who)) state<=RESUME;
+                        end else if(is_break) exception(3,pc);
+                        else if(is_sret && decode_priv) environment_call(SRET);
+                        else if(is_wfi && decode_priv) begin
+                            if(should_wake) state<=RESUME;
                             else begin sleeping<=sleeping | who; state<=ARB1; end
-                        end else if(ins[31:25]==7'h09 && ins[11:7]==0 && decode_priv) begin
+                        end else if(is_sfence && decode_priv) begin
                             fence<=2; state<=FENCE_OUT;
                         end else exception(2,ins);
                     end
                     7'h0f: if(ins[14:12]==1) begin fence<=5; state<=FENCE_OUT; end
                            else exception(2,ins);
                     7'h2f: begin
-                        if(ins[14:12]!=2 || (is_lr && ins[24:20]!=0)) exception(2,ins);
+                        if(amo_bad) exception(2,ins);
                         else if(|va[1:0]) exception(is_lr ? 4 : 6,va);
                         else case(fn)
                           0,1,2,3,4,8,12,16,20,24,28: translate(va,{1'b0,!is_lr},ATOMIC);
@@ -483,13 +539,33 @@ module mc_hub #(parameter N=26)(
               end
               ATOM_ALU: begin data<=atomic_value; operation<=UPDATE; go<=1; state<=STORE_END; end
               STORE_END: if(mem_done) state<=GPR;
-              FP_EXEC: state<=FP_WAIT;
-              FP_WAIT: if(fp_done) begin
-                  if(fp_illegal) exception(2,ins);
-                  else begin
-                      flags<=fp_flags; fp_changed<=!fp_int;
-                      if(fp_int) begin writeback<=1; writeval<=fp_result[31:0]; state<=FP_MARK; end
-                      else begin fout<=fp_result; state<=FP_SAVE; end
+              FP_EXEC: begin
+                  // The round-robin mask changed at PICK. Let it
+                  // propagate through both registered arbitration stages
+                  // before reading any other floating operands.
+                  step<=14; state<=FP_WAIT; peek_target<=0;
+              end
+              FP_WAIT: begin
+                  if(step!=10) step<=step+1'b1;
+                  case(step)
+                    15: begin peek_target<=winner & ~who & ~skip; peek_h<=chosen; end
+                    5: peek_ins<=result;
+                    6: peek_pc<=result;
+                    7: f1<=fq;
+                    8: f2<=fq;
+                    9: begin f3<=fq; peek_ready<=peek_math && peek_valid && |peek_target; end
+                    default: ;
+                  endcase
+                  if(fp_done) begin
+                      if(fp_illegal) begin peek_ready<=0; exception(2,ins); end
+                      else begin
+                          // The FPR write and flags commit on the same
+                          // edge as RUN, before granting any other hart.
+                          resume_pc<=pc+4; flags<=fp_flags; fp_changed<=!fp_int;
+                          action<=FP; priv_start<=1;
+                          if(fp_int) begin writeback<=1; writeval<=fp_result[31:0]; state<=GPR; end
+                          else begin fout<=fp_result; save_result<=1; state<=RESUME; end
+                      end
                   end
               end
               FP_MEM: begin
@@ -511,7 +587,7 @@ module mc_hub #(parameter N=26)(
               // Commit the flags and FS dirty state in parallel with
               // GPR writeback or RUN. FP never returns a CSR value or
               // a trap here. The hart index is stable through this edge.
-              FP_SAVE,FP_MARK: begin
+              FP_SAVE: begin
                   action<=FP; priv_start<=1;
                   state<=writeback ? GPR : RESUME;
               end

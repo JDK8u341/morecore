@@ -40,6 +40,8 @@ int check(int op,int d,int rm,uint64_t a,uint64_t b,uint64_t c,uint32_t x,int u)
     ins|=((op==4 || op==5 || op==20 || op==28 || op==30 || (rng()&1)) ? rm : 7)<<12;
     f.ins=ins;f.a=a;f.b=b;f.c=c;f.integer_in=x;f.frm=rm;
     f.start=1;edge();f.start=0;
+    // The shared register file can begin reading another hart at once.
+    f.a=~a; f.b=~b; f.c=~c; f.integer_in=~x; f.ins=~ins; f.frm=rm^7;
     int n=0;
     do{edge();if(++n>400){fprintf(stderr,"timeout %08x\n",ins);exit(2);}}while(!f.done);
     longest=std::max(longest,n);

@@ -2,7 +2,8 @@
 // CSRs per hart and the SBI directly in hardware. No guest trap leaves PL.
 module mc_priv #(parameter N=26)(
     input wire clk,reset,
-    input wire [4:0] h,
+    input wire [4:0] h,peek_h,
+    output wire peek_fp_on,
     input wire [63:0] ticks,
     input wire [31:0] pc,ins,rs,instret,
     input wire [31:0] a0,a1,a2,a6,a7,
@@ -52,6 +53,9 @@ module mc_priv #(parameter N=26)(
     assign allow_user=sr[18];
     assign mxr=sr[19];
     assign fp_on=|sr[14:13];
+    // Read only the two FS bits of another stalled hart. No updates
+    // to that hart can occur while the current FP request owns the hub.
+    assign peek_fp_on=|status[peek_h][14:13];
     assign frm=fcsr[h][7:5];
     assign satp=root[h];
     assign tx_valid=state==P_TX;

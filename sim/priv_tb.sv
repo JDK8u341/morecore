@@ -19,7 +19,11 @@ module priv_tb;
     integer checks=0,i;
     always #3 clk=~clk;
     always @(posedge clk) ticks<=ticks+1;
+    wire [4:0] peek_h=h;
+    wire peek_fp_on;
     mc_priv #(.N(N)) dut(.*);
+    always @(negedge clk)
+        if(!reset && peek_fp_on!==fp_on) $fatal(1,"FS read port mismatch");
     task automatic launch(input [2:0] op);
         integer timeout;
         begin

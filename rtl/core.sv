@@ -28,19 +28,19 @@ module mc_core(
     reg [31:0] qi,di,xi,mi,ti;
     reg qv,dv,xv,mv,tv,wv,qhit,dhit,xmiss,mmiss,tmiss,mslow,tslow;
     reg [4:0] xd,md,td,wd;
-    reg [31:0] ximm,ma,ta,ms,ts,tr,wr;
-    reg xload,xstore,xmul,xbranch,xjump,xsub,xslow;
-    reg xusepc,xzero,xuseimm,xlate,mlate;
-    reg mload,mstore,mmul,tload,tstore,tmul;
+    reg [31:0] ximm,ta,ms,ts,tr,wr;
+    reg xload,xstore,xmul,xbranch,xjump,xslow;
+    reg xusepc,xpass,xslt,mslt;
+    reg mload,mstore,mmul,tload,tstore;
     reg [1:0] fa,fb;
     (* shreg_extract="no" *) reg [29:0] qlink,dlink,xlink,mlink,tlink;
     wire [29:0] seq_pc=fpc[31:2]+1'b1;
-    // A DSP accumulator supplies the low 32 bits and a rollover phase.
-    // The hub extends the count to 64 bits. GET cannot observe this
-    // bank until the hart is stopped and all late increments have landed.
-    (* use_dsp="yes" *) reg [32:0] retired;
+    // Send eight low bits on COUNT and the corresponding carry phase
+    // continuously. The scanner visits each hart within 64 clocks.
+    // A continuously retiring hart toggles at most once in 256 clocks.
+    reg [8:0] retired;
     reg increment;
-    assign retire_phase=retired[32];
+    assign retire_phase=retired[8];
     // Capture the most recent valid instruction for the service port.
     // A kill simply clears the valid bits. The T datapath is free-running.
     reg [31:0] req_pc,req_ins,req_va;
@@ -53,9 +53,9 @@ module mc_core(
     wire [2:0] fun=di[14:12];
     wire mul=op==OP && di[31:25]==7'h01 && !di[14];
     wire shift=(op==OP || op==IMM) && !(op==OP && di[31:25]==1) && fun[1:0]==1;
-    reg xshift,mhi,thi;
+    reg xshift,mhi;
     wire divide=op==OP && di[31:25]==7'h01 && di[14];
-    reg xdiv,mdiv,tdiv,xcmpimm;
+    reg xdiv,mdiv,tdiv;
     reg [2:0] xlogic;
     wire writes=op==OP || op==IMM || op==LD || op==LUI || op==AUIPC || op==JAL || op==JALR;
     wire [4:0] dest=writes ? di[11:7] : 5'b0;
@@ -65,15 +65,25 @@ module mc_core(
         xdelay<=(op==LD || shift || mul) && |di[11:7];
         mdelay<=xdelay;
     end
-    wire dep_x=xdelay && ((uses_a && rs1==xd) || (uses_b && rs2==xd));
-    wire dep_m=mdelay && ((uses_a && rs1==md) || (uses_b && rs2==md));
-    // A store does not change rs1. Two accesses sharing the base
-    // and the two low displacement bits are guaranteed to use different
-    // BRAM rows whenever any of displacement bits 6:2 differ.
-    wire disjoint=xi[19:15]==rs1 && xi[8:7]==di[21:20] &&
-                  {xi[26:25],xi[11:9]}!=di[26:22];
+    // Compare instruction fields in Q. Each match follows the older
+    // destination even when a stall holds D but advances X and M.
+    wire stall;
+    reg ax,bx,am,bm,base_equal,off_equal,row_diff;
+    always @(posedge clk) begin
+        ax<=qi[19:15]==di[11:7]; bx<=qi[24:20]==di[11:7];
+        am<=stall ? ax : qi[19:15]==xd;
+        bm<=stall ? bx : qi[24:20]==xd;
+        base_equal<=di[19:15]==qi[19:15];
+        off_equal<=di[8:7]==qi[21:20];
+        row_diff<={di[26:25],di[11:9]}!=qi[26:22];
+    end
+    wire dep_x=xdelay && ((uses_a && ax) || (uses_b && bx));
+    wire dep_m=mdelay && ((uses_a && am) || (uses_b && bm));
+    // A store preserves its base. Equal base and low displacement
+    // bits plus different bits 6:2 imply distinct BRAM rows.
+    wire disjoint=base_equal && off_equal && row_diff;
     // Avoid same-address block RAM read/write even with disjoint byte masks.
-    wire stall=dhit && dv && ((xv && (dep_x || (xstore && uses_mem && !disjoint))) ||
+    assign stall=dhit && dv && ((xv && (dep_x || (xstore && uses_mem && !disjoint))) ||
                          (mv && dep_m));
     wire run=sel && cmd==RUN;
     wire flush=sel && cmd==FLUSH;
@@ -124,11 +134,18 @@ module mc_core(
     // Do the two RF accesses in D. Forward a simultaneous W write here
     // so that a dependent X instruction always observes the newer value.
     reg [31:0] ra,rb;
+    // Form all non-register ALU operands in D. Address calculation
+    // consumes a separate displacement, even for JALR and stores.
+    wire link_b=op==JAL || op==JALR;
+    wire imm_b=op==IMM || op==AUIPC || op==LUI || link_b;
+    wire pc_a=op==AUIPC;
+    reg [31:0] imm;
     wire [4:0] rfa=active ? rs1 : idx[4:0];
     wire [31:0] rfa_data=rf[rfa];
     always @(posedge clk) begin
-        ra<=(wv && wd!=0 && wd==rs1) ? wr : rfa_data;
-        rb<=(wv && wd!=0 && wd==rs2) ? wr : rf[rs2];
+        ra<=pc_a ? dpc : (wv && wd!=0 && wd==rs1) ? wr : rfa_data;
+        rb<=link_b ? {dlink,2'b00} : imm_b ? imm :
+            (wv && wd!=0 && wd==rs2) ? wr : rf[rs2];
     end
     // Resolve priority once in decode. Each X-stage bit now needs
     // four data inputs and two select bits, fitting one LUT6.
@@ -136,7 +153,6 @@ module mc_core(
     wire [31:0] a=fa[1] ? (fa[0] ? wr : tr) : (fa[0] ? mfwd : ra);
     wire [31:0] b=fb[1] ? (fb[0] ? wr : tr) : (fb[0] ? mfwd : rb);
 
-    reg [31:0] imm;
     reg fast;
     always @* begin
         case(op)
@@ -162,30 +178,31 @@ module mc_core(
     always @(posedge clk) begin
         xi<=di; xpc<=dpc; xd<=dest; ximm<=imm;
         xload<=op==LD; xstore<=op==ST; xmul<=mul || shift; xshift<=shift;
-        xlate<=(op==OP || op==IMM) && fun!=0;
+        xslt<=(op==OP || op==IMM) && fun[2:1]==1;
         xjump<=op==JAL || op==JALR; xbranch<=op==BR;
-        xusepc<=op==AUIPC || op==JAL || op==BR;
+        xusepc<=op==JAL || op==BR;
         // Pass the dividend through the address adder unchanged. Both
         // integer arguments are captured after all forwarding, at commit.
-        xzero<=op==LUI; xuseimm<=op!=OP || divide;
+        xpass<=op==LUI || link_b;
         xdiv<=divide; mdiv<=xdiv; tdiv<=mdiv;
-        xcmpimm<=op==IMM;
-        xlogic<=op==BR ? {2'b01,fun[1]} : fun;
-        xsub<=op==OP && di[30] && fun==0;
+        xlogic<=op==BR ? {2'b01,fun[1]} :
+            (op==OP && di[30] && fun==0) ? 3'b001 :
+            op==OP || op==IMM ? fun : 0;
         xmiss<=!dhit || ic_flush; xslow<=!fast;
-        fa<=xv && xd!=0 && xd==rs1 ? 1 : mv && md!=0 && md==rs1 ? 2 :
+        fa<=pc_a ? 0 : xv && xd!=0 && ax ? 1 : mv && md!=0 && am ? 2 :
             tv && td!=0 && td==rs1 ? 3 : 0;
-        fb<=xv && xd!=0 && xd==rs2 ? 1 : mv && md!=0 && md==rs2 ? 2 :
+        fb<=imm_b ? 0 : xv && xd!=0 && bx ? 1 : mv && md!=0 && bm ? 2 :
             tv && td!=0 && td==rs2 ? 3 : 0;
         xlink<=dlink; mlink<=xlink; tlink<=mlink;
     end
 
-    wire [31:0] lhs=xusepc ? xpc : xzero ? 0 : a;
-    wire [31:0] rhs=xuseimm ? ximm : b;
-    wire [31:0] sum=lhs + (rhs ^ {32{xsub}}) + {31'b0,xsub};
+    // The address adder is outside the M-to-X forwarding loop.
+    wire [31:0] lhs=xusepc ? xpc : a;
+    wire [31:0] ma;
+    mc_add address(.clk(clk),.en(1'b1),.a(lhs),.b(ximm),.sub(1'b0),.value(ma));
     wire [31:0] logic_value;
     wire mlt,meq;
-    mc_logic logic_unit(.clk(clk),.a(a),.b(xcmpimm ? ximm : b),.op(xlogic),
+    mc_logic logic_unit(.clk(clk),.a(a),.b(b),.op(xlogic),.pass_b(xpass),
         .value(logic_value),.lt(mlt),.eq(meq));
     reg mjump,mbranch;
     wire mcond=(mi[14] ? mlt : meq) ^ mi[12];
@@ -209,7 +226,11 @@ module mc_core(
     reg [8:0] write_index;
     reg write_active;
     wire collision=write_active && write_index==fpc[10:2];
-    wire same=pvalid && !collision && pq[32:30]==ftag[2:0];
+    (* keep="yes" *) wire row_ok;
+    assign row_ok=pvalid && !collision;
+    (* keep="yes" *) wire tag_ok;
+    assign tag_ok=pq[32:30]==ftag[2:0];
+    wire same=row_ok && tag_ok;
     wire [1:0] toward=mstate==3 ? 2'd3 : mstate+1'b1;
     wire [1:0] away=mstate==0 ? 2'd0 : mstate-1'b1;
     wire [1:0] new_state=mjump ? 2'd3 : !mbranch ? 2'd0 : mtaken ? toward : away;
@@ -238,7 +259,12 @@ module mc_core(
     wire [29:0] guess={pq[29:11],pq[33] ? hint : pq[10:0]};
     wire train=mv && !mmiss && !mslow && (mbranch || mjump || mpred);
     wire predict=pq[35] && same;
-    wire [8:0] ahead=predict ? guess[8:0] : seq_pc[8:0];
+    // Separate the tag comparison, row validity and return override.
+    // No direct feedback from the synchronous BTB should require a
+    // long sequence of dependent selects before the next address.
+    (* keep="yes" *) wire [8:0] predicted_row;
+    assign predicted_row=guess[8:0];
+    wire [8:0] ahead=(row_ok && tag_ok && pq[35]) ? predicted_row : seq_pc[8:0];
     wire mredirect=!mmiss && ((mtaken!=mpred) || (mpred && ma[31:2]!=xpc[31:2]));
     wire [31:0] fallthrough={mlink,2'b0};
     integer bt;
@@ -269,7 +295,7 @@ module mc_core(
 `endif
     end
     always @(posedge clk) begin
-        mjump<=xjump; mbranch<=xbranch; mlate<=xlate;
+        mjump<=xjump; mbranch<=xbranch; mslt<=xslt;
     end
     // Share the local multiplier with shifts. For a right shift by k
     // the high 32 bits of a * 2^(32-k) give the result. For k=0 use
@@ -278,11 +304,11 @@ module mc_core(
     genvar g;
     for(g=0;g<32;g=g+1) begin : power
         localparam [4:0] left=g, right=5'd0-left;
-        assign scale[g]=xi[14] ? rhs[4:0]==right : rhs[4:0]==left;
+        assign scale[g]=xi[14] ? b[4:0]==right : b[4:0]==left;
     end
-    // The address adder feeds M directly.
-    wire [31:0] late_result=mi[14] ? logic_value : {31'd0,mlt};
-    assign mfwd=mjump ? fallthrough : mlate ? late_result : ma;
+    // Both the arithmetic result and a link address now come from
+    // one DSP P register, in parallel with address/target generation.
+    assign mfwd=mslt ? {31'd0,mlt} : logic_value;
     reg signed [32:0] mx,my;
     (* use_dsp="yes" *) reg signed [65:0] prod;
     reg tbadpc;
@@ -291,14 +317,13 @@ module mc_core(
             mx<={a[31] && (xshift ? xi[14] && xi[30] : !xi[13] || !xi[12]),a};
             my<=xshift ? {1'b0,scale} : {xi[13] ? 1'b0 : b[31],b};
         end
-        mhi<=xshift ? xi[14] && |rhs[4:0] : |xi[13:12];
-        thi<=mhi;
+        mhi<=xshift ? xi[14] && |b[4:0] : |xi[13:12];
         prod<=mx*my;
-        ma<=sum; ms<=b; mi<=xi; mpc<=xpc; md<=xd;
+        ms<=b; mi<=xi; mpc<=xpc; md<=xd;
         mload<=xload; mstore<=xstore; mmul<=xmul; mmiss<=xmiss || ic_flush; mslow<=xslow;
         ta<=ma; ts<=ms; tr<=mfwd;
         ti<=mi; tpc<=mpc; td<=md;
-        tload<=mload; tstore<=mstore; tmul<=mmul; tmiss<=mmiss || ic_flush; tslow<=mslow;
+        tload<=mload; tstore<=mstore; tmiss<=mmiss || ic_flush; tslow<=mslow;
         tbadpc<=!mmiss && mtaken && ma[1];
     end
 
@@ -356,12 +381,13 @@ module mc_core(
     wire choose1=match1 || (!match0 && victim0[17] && (!victim1[17] || probe_way));
     wire invalid0=probe_valid && (probe_evict ? !choose1 : match0 && (probe_x || victim0[16]));
     wire invalid1=probe_valid && (probe_evict ?  choose1 : match1 && (probe_x || victim1[16]));
-    reg fill_way,drain_way;
+    reg fill_way,drain_way,local_match;
     reg [15:0] oldpage;
     always @(posedge clk) begin
         if(probe_valid && probe_evict) fill_way<=choose1;
         if(probe_valid) begin
             dirty<=(invalid0 && victim0[17:16]==3) || (invalid1 && victim1[17:16]==3);
+            local_match<=probe_evict && (match0 || match1);
             oldpage<=invalid1 ? victim1[15:0] : victim0[15:0];
             drain_way<=invalid1;
         end
@@ -414,10 +440,23 @@ module mc_core(
         if(we1[2]) dc1[dw_addr][23:16]<=dw_data[23:16];
         if(we1[3]) dc1[dw_addr][31:24]<=dw_data[31:24];
     end
-    wire [15:0] half=ta[1] ? q[31:16] : q[15:0];
-    wire [7:0] octet=ta[0] ? half[15:8] : half[7:0];
-    wire [31:0] ldval=ti[13] ? q : ti[12] ? {{16{!ti[14] && half[15]}},half} :
-                                               {{24{!ti[14] && octet[7]}},octet};
+    // A retiring word always has offset zero, and a halfword is even.
+    // Late data only needs byte selection. Extension and the four-way
+    // writeback source are decoded in M, independently of the BRAM.
+    reg [1:0] wb_src;
+    reg lb,lh,lw,sign_load;
+    always @(posedge clk) begin
+        wb_src<={mmul,mmul ? mhi : mload};
+        lb<=mi[13:12]==0;
+        lh<=mi[13:12]==1;
+        lw<=mi[13];
+        sign_load<=!mi[14];
+    end
+    wire [15:0] pair=ta[1] ? q[31:16] : q[15:0];
+    wire [7:0] octet=ta[0] ? pair[15:8] : pair[7:0];
+    wire negative=sign_load && ((lh && pair[15]) || (lb && octet[7]));
+    wire [31:0] ldval={lw ? q[31:16] : {16{negative}},
+                       lb ? {8{negative}} : pair[15:8],octet};
     wire misaligned=(ti[13] && |ta[1:0]) || (ti[12] && ta[0]);
     wire memory=tload || tstore;
     wire need_map=!mapped || flush;
@@ -438,7 +477,12 @@ module mc_core(
         end else begin
             wv<=tv && !issue_stop;
             wd<=td;
-            wr<=tload ? ldval : tmul ? (thi ? prod[63:32] : prod[31:0]) : tr;
+            case(wb_src)
+              0: wr<=tr;
+              1: wr<=ldval;
+              2: wr<=prod[31:0];
+              3: wr<=prod[63:32];
+            endcase
             if(active && !stall) begin
                 fpc<=predict ? {guess,2'b0} : {seq_pc,2'b0};
                 qv<=active; dv<=qv;
@@ -489,8 +533,8 @@ module mc_core(
             VA: dout<=req_va;
             PA: dout<={4'b1000,req_page,req_va[11:0]};
             RDREG: dout<=rfa_data;
-            PROBE_RESULT: dout<=dirty ? {16'h8000,oldpage} : 0;
-            COUNT: dout<=retired[31:0];
+            PROBE_RESULT: dout<={dirty,local_match,14'd0,dirty ? oldpage : 16'd0};
+            COUNT: dout<={24'd0,retired[7:0]};
             default: dout<=0;
         endcase
         if(stolen) dout<=drain_way ? q1 : q0;

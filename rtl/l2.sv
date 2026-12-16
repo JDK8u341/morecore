@@ -1,4 +1,4 @@
-// Single ordered port to the shared write-back cache. The line stays open
+// Ordered port to the two-way, write-back L2. The line stays open
 // until the next start. Reads are pipelined, with latency two clocks.
 module mc_l2 #(parameter L=17)(
     input wire clk,reset,
@@ -20,26 +20,38 @@ module mc_l2 #(parameter L=17)(
     input wire [31:0] dram_rdata,
     output reg [31:0] misses
 );
-    localparam IDLE=0, INIT=1, TAG=2, CHECK=3, DUMP=4, STORE=5, WAIT_B=6,
+    localparam IDLE=0, INIT=1, CHECK=3, DUMP=4, STORE=5, WAIT_B=6,
                READ=7, WAIT_R=8, REFILL=9, FINISH=10;
     reg [3:0] state;
     reg [4:0] count;
     reg [27:6] line;
     reg mod_line,full;
-    reg [L-1:6] clear_idx;
-    localparam T=28-L;
-    (* ram_style="block" *) reg [T+1:0] tags [0:(1<<(L-6))-1];
+    // Both tags, both valid/dirty pairs and one LRU bit fit one
+    // 1024 x 36 BRAM at 128 KiB. Only the selected way uses the data
+    // port. No extra data banks or speculative DDR reads are needed.
+    reg [L-2:6] clear_idx;
+    localparam T=29-L;
+    localparam W=T+2;
+    (* ram_style="block" *) reg [2*W:0] tags [0:(1<<(L-7))-1];
     (* ram_style="block" *) reg [31:0] data [0:(1<<(L-2))-1];
-    reg [T+1:0] meta;
-    wire hit=meta[T+1] && meta[T-1:0]==line[27:L];
-    wire [L-1:6] tind=state==INIT ? clear_idx : line[L-1:6];
-    wire [L-1:2] ri={line[L-1:6],state==DUMP ? count[3:0] : ridx};
-    wire [L-1:2] wi={line[L-1:6],state==REFILL ? count[3:0] : widx};
+    reg [2*W:0] meta;
+    reg way;
+    wire [W-1:0] m0=meta[W-1:0],m1=meta[2*W-1:W];
+    wire [T-1:0] tag=line[27:L-1];
+    wire hit0=m0[T+1] && m0[T-1:0]==tag;
+    wire hit1=m1[T+1] && m1[T-1:0]==tag;
+    wire replace1=m0[T+1] && (!m1[T+1] || meta[2*W]);
+    wire evict_dirty=m0[T+1] && m1[T+1] && (meta[2*W] ? m1[T] : m0[T]);
+    wire [W-1:0] install={1'b1,mod_line,tag};
+    wire [2*W:0] next_meta={!way,way ? install : m1,way ? m0 : install};
+    wire [L-2:6] tind=state==INIT ? clear_idx : start ? addr[L-2:6] : line[L-2:6];
+    wire [L-1:2] ri={way,line[L-2:6],state==DUMP ? count[3:0] : ridx};
+    wire [L-1:2] wi={way,line[L-2:6],state==REFILL ? count[3:0] : widx};
     reg [31:0] rpipe;
     assign dram_ridx=count[3:0];
     always @(posedge clk) begin
         if(state==INIT || state==FINISH)
-            tags[tind]<=state==INIT ? 0 : {1'b1,mod_line,line[27:L]};
+            tags[tind]<=state==INIT ? 0 : next_meta;
         meta<=tags[tind];
         rpipe<=data[ri];
         rdata<=rpipe;
@@ -55,22 +67,21 @@ module mc_l2 #(parameter L=17)(
               if(&clear_idx) begin state<=IDLE; initialized<=1; end
           end
           IDLE: if(start) begin
-              line<=addr; mod_line<=modify; full<=overwrite; state<=TAG;
+              line<=addr; mod_line<=modify; full<=overwrite; state<=CHECK;
           end
-          TAG: state<=CHECK;
           CHECK: begin
-              // Speculatively latch the possible writeback address. A
-              // DRAM request still requires a dirty miss and the full dump.
-              dram_addr<={meta[T-1:0],line[L-1:6]};
-              if(hit) begin
-                  mod_line<=mod_line || meta[T]; state<=FINISH;
+              way<=hit1 || (!hit0 && replace1);
+              if(hit0 || hit1) begin
+                  mod_line<=mod_line || (hit0 && m0[T]) || (hit1 && m1[T]);
+                  state<=FINISH;
               end else begin
                   misses<=misses+1; count<=0;
-                  if(meta[T+1] && meta[T]) state<=DUMP;
+                  if(evict_dirty) state<=DUMP;
                   else state<=full ? FINISH : READ;
               end
           end
           DUMP: begin
+              dram_addr<={way ? m1[T-1:0] : m0[T-1:0],line[L-2:6]};
               count<=count+1;
               if(count>=2) begin
                   dram_wdata<=rdata; dram_widx<=count[3:0]-4'd2; dram_we<=1;
@@ -91,4 +102,10 @@ module mc_l2 #(parameter L=17)(
           default: state<=INIT;
         endcase
     end
+`ifndef SYNTHESIS
+    always @(posedge clk) begin
+        if(!reset && start && state!=IDLE) $fatal(1,"overlapping L2 requests");
+        if(!reset && state==CHECK && hit0 && hit1) $fatal(1,"duplicate L2 tags");
+    end
+`endif
 endmodule

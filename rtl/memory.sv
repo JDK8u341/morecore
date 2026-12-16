@@ -37,7 +37,7 @@ module mc_memory #(parameter N=26,L=17)(
     reg [2:0] operation;
     reg [27:0] a;
     reg [N-1:0] master;
-    reg first,recall,peer_dirty;
+    reg first,recall,peer_dirty,reuse;
     reg [15:0] ppn;
     wire refill=operation==REFILL_D || operation==REFILL_X;
     wire [N-1:0] scope=first ? master : refill ? ~master : {N{1'b1}};
@@ -47,7 +47,8 @@ module mc_memory #(parameter N=26,L=17)(
     wire writing=state==S_DRAIN && cnt>=LINK+1;
     wire l2_ready;
     wire [31:0] rd;
-    wire [3:0] rword=state==S_FILL ? cnt[3:0] : a[5:2];
+    wire word_op=operation==LOAD || operation==EXCLUSIVE;
+    wire [3:0] rword=state==S_FILL ? cnt[3:0] : word_op ? a[5:2] : 4'd0;
     wire [3:0] wword=update ? a[5:2] : cnt[3:0]-4'd6;
     mc_l2 #(.L(L)) cache(
         .clk(clk),.reset(reset),.start(state==S_OPEN),
@@ -93,6 +94,10 @@ module mc_memory #(parameter N=26,L=17)(
           S_WAIT: begin
               cnt<=cnt-1;
               if(cnt==0) begin
+                  // An upgrade can keep a clean local line if peers
+                  // confirm there is no other dirty copy. All probes
+                  // have retired before the exclusive tag is restored.
+                  reuse<=result[30] && !result[31] && operation==REFILL_X;
                   recall<=result[31];
                   ppn<=result[31] ? result[15:0] : a[27:12];
                   state<=first ? S_PEER : S_OPEN;
@@ -103,7 +108,7 @@ module mc_memory #(parameter N=26,L=17)(
               // dirty line until the evicted line is safe in L2.
               peer_dirty<=result[31];
               if(!recall) begin first<=0; recall<=result[31]; end
-              state<=S_OPEN;
+              state<=reuse && !result[31] ? S_TAG : S_OPEN;
 `ifndef SYNTHESIS
               if(result[31] && result[15:0]!=a[27:12]) $fatal(1,"peer replied for wrong page");
               if(result[31] && recall && result[15:0]==ppn) $fatal(1,"two exclusive owners");
@@ -111,8 +116,10 @@ module mc_memory #(parameter N=26,L=17)(
           end
           S_OPEN: state<=S_CHECK;
           S_CHECK: if(l2_ready) begin
-              cnt<=0;
-              state<=recall ? S_DRAIN : (operation==LOAD || operation==EXCLUSIVE) ? S_READ : S_FILL;
+              // The L2 has already sampled the first read index by
+              // FINISH. After a drain keep both pipeline warmup clocks.
+              cnt<=recall ? 0 : word_op ? 2 : 1;
+              state<=recall ? S_DRAIN : word_op ? S_READ : S_FILL;
           end
           S_DRAIN: begin
               cnt<=cnt+1;

@@ -63,21 +63,21 @@ module mc_fpu(
     localparam IDLE=0,DECODE=1,NORMAL=2,MUL=3,ALIGN=5,ADD=6,ABS=7,
         NORM=8,SMALL=9,ROUND=10,PACK=11,DIV=12,SQRT=13,QUOT=14,
         INTPACK=16,ADD_HI=17,COMPARE=18,ABS_HI=19,WRITE_SUM=20,
-        ORDER_MOVE=21,ALIGN_COUNT=22,DENORM=23,ROUND_ADD=24;
+        ORDER_MOVE=21,DENORM=23,ROUND_ADD=24;
     localparam FADD=0,FSUB=1,FMUL=2,FDIV=3,SIGN=4,MINMAX=5,CONVERT=8,
         ROOT=11,CMP=20,TOINT=24,FROMINT=26,MOVEX=28,MOVEF=30;
     localparam [63:0] QNAN_S=64'hffffffff7fc00000,QNAN_D=64'h7ff8000000000000;
     // Local launch stage. Validate NaN boxing before the exponent adder
     // and sample dynamic rounding before leaving the selected hart.
     reg [63:0] a_fmt,b_fmt,c_fmt;
-    reg [31:0] op_ins,op_int;
+    reg [31:0] op_ins,op_int,raw_word;
     reg [2:0] mode;
     reg unpacking,fused;
     wire a_double=ins[25] ^ (ins[6:0]==7'h53 && ins[31:27]==CONVERT);
     always @(posedge clk) begin
         unpacking<=!reset && start;
         if(start) begin
-            op_ins<=ins; op_int<=integer_in;
+            op_ins<=ins; op_int<=integer_in; raw_word<=a[31:0];
             fused<=ins[6:0]!=7'h53;
             mode<=ins[14:12]==7 ? frm : ins[14:12];
             a_fmt<=a_double || &a[63:32] ? a : QNAN_S;
@@ -101,16 +101,10 @@ module mc_fpu(
     mc_unpack uc(c_fmt,dbl,cv,sc0,zc0,ic0,nc0,snc0,,mc0,ec0);
     reg [63:0] av,bv;
     reg sa,sb,sc,za,zb,zc,ia,ib,ic,na,nb,nc,sna,snb,snc,suba;
-    reg signed [13:0] ea,eb,ec;
-    reg [52:0] ma,mb,mc;
-    reg launched;
     always @(posedge clk) begin
-        launched<=!reset && unpacking;
         av<=av0; bv<=bv0;
         {sa,sb,sc,za,zb,zc,ia,ib,ic,na,nb,nc,sna,snb,snc,suba}<=
             {sa0,sb0,sc0,za0,zb0,zc0,ia0,ib0,ic0,na0,nb0,nc0,sna0,snb0,snc0,suba0};
-        ea<=ea0; eb<=eb0; ec<=ec0;
-        ma<=ma0; mb<=mb0; mc<=mc0;
     end
     wire [63:0] qnan=dbl ? QNAN_D : QNAN_S;
     wire [9:0] cls={na && !sna,sna,ia && !sa,!sa && !(ia||na||suba||za),
@@ -135,7 +129,8 @@ module mc_fpu(
     wire signed [13:0] emax=dbl ? 14'sd1023 : 14'sd127;
     reg signed [13:0] target;
     always @(posedge clk) target<=cvt_int ? 14'sd52 : emin;
-    wire [13:0] gap=e-f;
+    // Form the positive gap before swapping the two significands.
+    wire [13:0] gap=swap_ab ? f-e : e-f;
     wire [13:0] den_gap=target-e;
     reg [6:0] amount;
     reg zero_a,zero_b,swap_ab;
@@ -218,16 +213,22 @@ module mc_fpu(
     always @(posedge clk) begin
         done<=0;
         cancelled<=state==ABS && sum==0;
+        if(state==NORM || state==ROUND) begin
+            unrounded<=retained; round_up<=increment; nx<=lost;
+        end
         if(reset) state<=IDLE;
         else case(state)
-          IDLE: if(launched) begin
-              x<=ma; y<=mb; z<=mc; ex<=ea; ey<=eb; ez<=ec;
-              sx<=sa; sy<=term_sign; to_int<=0; flags<=0; illegal<=0;
-              less<=sa!=sb ? sa && !(za && zb) : sa ? mag_a>mag_b : mag_a<mag_b;
-              equal<=av==bv || (za && zb);
+          // Load the low-level arithmetic registers on unpack. The
+          // registered class flags are available on the following edge.
+          IDLE: if(unpacking) begin
+              x<=ma0; y<=mb0; z<=mc0; ex<=ea0; ey<=eb0; ez<=ec0;
+              sx<=sa0; to_int<=0; flags<=0; illegal<=0;
               state<=DECODE;
           end
           DECODE: begin
+              sy<=term_sign;
+              less<=sa!=sb ? sa && !(za && zb) : sa ? mag_a>mag_b : mag_a<mag_b;
+              equal<=av==bv || (za && zb);
               // The multiplier already sees the unpacked operands here.
               // A renormalized operand needs all six pipeline stages.
               early_product<=(x[52] || za) && (y[52] || zb);
@@ -271,7 +272,7 @@ module mc_fpu(
                     to_int<=1;
                     if(op_ins[24:20]!=0) reject();
                     else if(f3==1) finish({54'b0,cls},0);
-                    else if(!dbl && f3==0) finish({32'b0,a[31:0]},0);
+                    else if(!dbl && f3==0) finish({32'b0,raw_word},0);
                     else reject();
                 end
                 CONVERT: begin
@@ -279,7 +280,7 @@ module mc_fpu(
                     else if(na) finish(qnan,{sna,4'b0});
                     else if(ia) finish(infinity(sa),0);
                     else if(za) finish(zero(sa),0);
-                    else begin e<=ea; acc<={2'b0,ma,55'b0}; state<=NORM; end
+                    else begin e<=ex; acc<={2'b0,x,55'b0}; state<=NORM; end
                 end
                 FROMINT: begin
                     if(op_ins[24:21]!=0) reject();
@@ -291,9 +292,9 @@ module mc_fpu(
                 TOINT: begin
                     to_int<=1;
                     if(op_ins[24:21]!=0) reject();
-                    else if(na || ia || ea>31) finish({32'b0,saturation},16);
+                    else if(na || ia || ex>31) finish({32'b0,saturation},16);
                     else if(za) finish(0,0);
-                    else begin acc<={2'b0,ma,55'b0}; e<=ea; state<=SMALL; end
+                    else begin acc<={2'b0,x,55'b0}; e<=ex; state<=SMALL; end
                 end
                 default: reject();
               endcase
@@ -341,13 +342,9 @@ module mc_fpu(
                   if(swap_ab) begin
                       acc<=other; other<=acc; e<=f; f<=e; sx<=sy; sy<=sx;
                   end
-                  state<=ALIGN_COUNT;
+                  amount<=gap>=110 ? 7'd110 : gap[6:0];
+                  state<=e==f ? ADD : ALIGN;
               end
-          end
-          // Saturate the distance before it drives the wide shift muxes.
-          ALIGN_COUNT: begin
-              amount<=gap>=110 ? 7'd110 : gap[6:0];
-              state<=gap==0 ? ADD : ALIGN;
           end
           ALIGN: begin
               // Continue directly after the last one- or eight-bit shift.
@@ -402,7 +399,9 @@ module mc_fpu(
                   // precision with unbounded exponents, before denormalizing.
                   tiny<=e<emin && !(e==emin-1 && increment &&
                                         (dbl ? &retained : &retained[23:0]));
-                  state<=e>=target ? ROUND : SMALL;
+                  // Normal results already have stable guard, round
+                  // and sticky bits here. Recompute after denormalization.
+                  state<=e>=target ? ROUND_ADD : SMALL;
               end
               else if(acc[107:100]==0) begin acc<=acc<<8; e<=e-8; end
               else begin acc<=acc<<1; e<=e-1; end
@@ -420,9 +419,7 @@ module mc_fpu(
               else if(amount>=8) begin acc<=shr8(acc); amount<=amount-8; end
               else begin acc<=shr1(acc); amount<=amount-1; end
           end
-          ROUND: begin
-              unrounded<=retained; round_up<=increment; nx<=lost; state<=ROUND_ADD;
-          end
+          ROUND: state<=ROUND_ADD;
           ROUND_ADD: begin
               rounded<={1'b0,unrounded}+{53'b0,round_up};
               state<=cvt_int ? INTPACK : PACK;
