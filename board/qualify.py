@@ -82,6 +82,9 @@ def main():
     if args.stress:
         hz=json.loads(Path("implementation.json").read_text())["timebase"]
         check(f"clockcheck 30 {hz}",f"CLOCK PASS {cores} CPUs over 30 s",timeout=120)
+        out,wall=check(f"fpbench {cores} 4096",f"FMA PASS {cores} CPUs loops=4096",timeout=200)
+        ns=int(re.search(r"elapsed_ns=(\d+)",out)[1])
+        require(0<ns/1e9<=wall*1.01,"floating-point time exceeds ARM time")
         check("smpcheck 512 1024",f"SMP PASS ready={2*cores} ","FP32/FP64",timeout=340)
         check("for i in 1 2 3 4 5; do vmcheck || exit 1; done",f"VM PASS {cores} CPUs")
         check("dd if=/dev/zero of=/tmp/mc-volume bs=65536 count=128 && "

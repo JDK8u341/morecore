@@ -18,5 +18,11 @@ if [ "$MC_ABI" = ilp32d ]; then
         grep -q -F "$op" "$B/fpcheck.dis"
     done
     qemu-riscv32 images/fpcheck
+    "$B/bin/mc-gcc" -O2 -Wall -Wextra -Werror sw/fpbench.c sw/fd_loop.S -o "$B/fpbench"
+    ${CROSS_COMPILE}strip -o images/fpbench "$B/fpbench"
+    ${CROSS_COMPILE}objdump -d --disassemble=fd_loop "$B/fpbench" > "$B/fpbench.dis"
+    for suffix in s d; do
+        [[ $(grep -c -w "fmadd\.$suffix" "$B/fpbench.dis") -eq 64 ]]
+    done
 fi
 python3 scripts/images.py

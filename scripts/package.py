@@ -56,7 +56,7 @@ def validate(img,n,hz):
     for suffix in ("","-100"):
         validate_tree(img,n,hz,suffix)
     progs=dict(binaries(img/"initramfs.cpio.gz"))
-    for exe in ("busybox","dhrystone","smpcheck","fpcheck","vmcheck","clockcheck"):
+    for exe in ("busybox","dhrystone","smpcheck","fpcheck","vmcheck","clockcheck","fpbench"):
         body=progs["bin/"+exe]
         require(body[:6]==b"\x7fELF\x01\x01" and struct.unpack_from("<H",body,18)[0]==243,
                 exe+" must be a little-endian RV32 executable")

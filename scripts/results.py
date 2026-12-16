@@ -11,7 +11,7 @@ import subprocess
 from implementation import implementation
 from score import linux, bare, check
 from mulscore import measure
-from fdscore import measure as measure_fpu
+from fdscore import measure as measure_fpu, linux_samples
 from evidence import export
 
 root=Path(__file__).resolve().parents[1]
@@ -69,6 +69,11 @@ def report(name):
         check(len(multi)==int(re.search(r"(\d+) multicore trials",t)[1]) and single,"incomplete counts")
         low,mid,high=min(multi),statistics.median(multi),max(multi)
         stat=dict(tick=tick,count=len(multi),low=low,mid=mid,high=high,single=statistics.median(single))
+        samples=list(linux_samples(t))
+        if samples:
+            check(len(samples)==1 and samples[0]["harts"]==n and samples[0]["loops"]==4096,
+                  "Linux FMA sample")
+            stat["fma"]=samples[0]
         rows.append(stat)
     check(rows[0]["low"]>1027,"below throughput target")
     check(any("FS-PASS\n" in t and f"SMP PASS ready={2*n} AMO={n*1024} CAS={n*1024}" in t for t in logs),"stress")
@@ -123,6 +128,10 @@ def render(v):
     if "fma" in v:
         f=v["fma"]
         lines.insert(pos,f"- {n} 核共享一个硬件浮点单元。混合执行 {f['instructions']:,} 条融合乘加，单、双精度各半，全机 {f['mixed_mflops']:.2f} MFLOPS。一次乘加按两次浮点运算计。")
+    for r in v["linux"]:
+        if "fma" in r:
+            f=r["fma"]
+            lines.insert(pos,f"- Linux {r['tick']} Hz 在 {n} 核同时运行同一段混合浮点代码，核对不同初值、舍入模式和异常标志。全机 {f['mixed_mflops']:.2f} MFLOPS。")
     return "\n".join(lines)
 
 if __name__=="__main__":

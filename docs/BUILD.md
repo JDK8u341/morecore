@@ -102,3 +102,5 @@ python3 scripts/fdscore.py "$b-verify.log"
 可在已编译仿真器后执行 `N=2 LATENCY=4 LATENCY_SPREAD=128 LATENCY_SEED=37 bash scripts/recall.sh`。此例对每次外部存储请求施加 4 到 131 周期的延迟，使用确定性伪随机序列。多核仿真会检查至少出现一次本地与远端两条脏行同时需要回写的情况。设置 `LATENCY_SPREAD=0` 使用固定延迟。
 
 `scripts/fdrate.sh` 构建单独的浮点吞吐测试。每核执行 4096 轮，每轮 64 条 FMADD.S 和 64 条 FMADD.D，分成八条独立累加链。每核核对全部结果和异常标志。用 `python3 scripts/fdscore.py reports/board/<name>-verify.log` 检查所有核心的计时区间和实际指令总数。每条融合乘加按两次浮点运算计算，报告全机混合精度 MFLOPS。该结果受共享浮点单元和请求仲裁限制，独立于 Dhrystone 分数。
+
+在 PL Linux 中执行 `fpbench` 运行同一段汇编。也可给出参与核心数和每核循环次数，例如 `fpbench 4 4096`。每个进程绑定一个 CPU，用编号选择初值和五种舍入模式之一，结束时检查八条运算链、FCSR 和 CPU 编号。日志逐核记录单调时钟起止值。`--stress` 包含这项测试。运行 `python3 scripts/fdscore.py --linux reports/board/<name>-h25.log` 可复算所有进程的整体用时、共同运行区间和总吞吐。
