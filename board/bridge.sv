@@ -1,7 +1,7 @@
 // All crossings between the 100 MHz memory/GP0 domain and the core
 // domain use XPM handshakes or asynchronous FIFOs. A dual-port RAM
 // transfers line data under control of the request and reply handshakes.
-module mc_bridge #(parameter N=24)(
+module mc_bridge #(parameter N=26)(
     input wire clk,core_clk,reset,calib,
     input wire commit,read,
     input wire [12:0] wa,ra,
@@ -83,10 +83,10 @@ module mc_bridge #(parameter N=24)(
     wire [31:0] q;
     wire busy=state!=IDLE;
     wire stage_host=commit && wa[12] && !enable && !busy;
-    mc_line_ram #(.W(10)) page_buffer(
+    mc_host_ram page_buffer(
         .aclk(clk),.aen(!busy && !enable),.awrite(stage_host),
         .ai(stage_host ? wa[11:2] : inspect),.a_in(wd),.a_out(q),
-        .bclk(clk),.ben(!enable && ram_enable),.bwrite(ram_write),
+        .ben(!enable && ram_enable),.bwrite(ram_write),
         .bi({line,ram_index}),.b_in(rbus),.b_out(host_data));
     wire halted;
     always @(posedge clk) begin

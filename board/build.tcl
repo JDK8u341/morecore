@@ -1,6 +1,6 @@
 # Vivado batch implementation. Run ip.tcl once to produce the reusable IP.
 set root [file normalize [file join [file dirname [info script]] ..]]
-set n 24
+set n 26
 if {[llength $argv]>0} {set n [lindex $argv 0]}
 if {$n<1 || $n>32} {error "bad hart count"}
 set name mc$n
@@ -33,6 +33,7 @@ report_utilization -hierarchical -file $reports/synth.rpt
 report_clocks -file $reports/clocks.rpt
 report_timing_summary -max_paths 12 -file $reports/synth_timing.rpt
 source $design/board/timing.tcl
+pathlist $reports/synth_paths.txt
 core_histogram $reports/core_cells.txt
 opt_design -directive ExploreArea
 set place_method ExtraNetDelay_high

@@ -1,7 +1,7 @@
 // Ordered service engine for precise exceptions, page walks, cache misses
 // and shared execution units. Independent integer pipelines never use this
 // path for an ordinary arithmetic, branch, or cache-hit load/store.
-module mc_hub #(parameter N=24)(
+module mc_hub #(parameter N=26)(
     input wire clk,reset,init_done,
     input wire [31:0] entry,
     input wire [N-1:0] pending,
@@ -242,6 +242,22 @@ module mc_hub #(parameter N=24)(
           default: ;
         endcase
     end
+`ifndef SYNTHESIS
+    reg [N-1:0] launched;
+    always @(posedge clk) begin
+        if(reset) launched<=0;
+        else begin
+            if(state==PICK && |(winner & ~skip) && !halt) begin
+                if(|(winner & launched)) $fatal(1,"duplicate hub grant");
+                if((winner & pending)!=winner) $fatal(1,"grant without request");
+                launched<=winner;
+            end
+            if(state==RESUME || state==ARB1) launched<=0;
+        end
+        if(!reset && priv_start && action==FP && state!=RESUME && state!=GPR)
+            $fatal(1,"floating commit out of order");
+    end
+`endif
     task automatic exception(input [31:0] number,input [31:0] value);
         begin cause<=number; tval<=value; state<=FAULT; end
     endtask
@@ -275,7 +291,7 @@ module mc_hub #(parameter N=24)(
               ARB1: state<=ARB2;
               ARB2: state<=ARB3;
               ARB3: state<=PICK;
-              PICK: if(|winner && !halt) begin
+              PICK: if(|(winner & ~skip) && !halt) begin
                   who<=winner; h<=chosen; mask<=~(winner | (winner-1'b1));
                   sleeping<=sleeping & ~winner;
                   cnt<=0; state<=GET;
@@ -312,7 +328,18 @@ module mc_hub #(parameter N=24)(
                         end
                     end
                     9: begin f2<=fq; instret<=ins[27] ? instret_hi : result; end
-                    10: f3<=fq;
+                    10: begin
+                        f3<=fq;
+                        // A fused instruction or a register-only FP op
+                        // has all three inputs now. FCVT from integer and
+                        // FMV from integer still wait for the GPR port.
+                        if(req==ASSIST && ((op[6:4]==3'b100 && op[1:0]==3) ||
+                           (op==7'h53 && fn!=26 && fn!=30))) begin
+                            if(fp_on) begin
+                                resume_pc<=pc+4; retire<=1; state<=FP_EXEC;
+                            end else exception(2,ins);
+                        end
+                    end
                     12: begin rs1<=result; a0<=result; end
                     13: begin rs2<=result; a1<=result; if(!is_ecall) state<=DECODE; end
                     14: a2<=result;
@@ -408,7 +435,10 @@ module mc_hub #(parameter N=24)(
               GPR2: state<=RESUME;
               RESUME: begin
                   skip<=who; delay_count<=5;
-                  state<=launch_secondary ? BOOT0 : ARB1;
+                  // Arbitration continued while the previous request
+                  // was in service. Filter the stale winner until RUN
+                  // has traversed both directions of the registered tree.
+                  state<=launch_secondary ? BOOT0 : PICK;
               end
               ATOM_CHECK: state<=ATOM_START;
               ATOM_START: begin
@@ -450,8 +480,13 @@ module mc_hub #(parameter N=24)(
                   end
               end
               FP_STORE: if(mem_done) begin upper<=1; state<=wide && !upper ? FP_MEM : RESUME; end
-              FP_SAVE: state<=FP_MARK;
-              FP_MARK: environment_call(FP);
+              // Commit the flags and FS dirty state in parallel with
+              // GPR writeback or RUN. FP never returns a CSR value or
+              // a trap here. The hart index is stable through this edge.
+              FP_SAVE,FP_MARK: begin
+                  action<=FP; priv_start<=1;
+                  state<=writeback ? GPR : RESUME;
+              end
               UA_BEGIN: begin
                   address<=ua_upper ? high_addr : low_addr;
                   operation<=ua_write ? EXCLUSIVE : LOAD; go<=1; state<=UA_READ;

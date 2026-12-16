@@ -1,4 +1,4 @@
-module mc_fabric #(parameter N=24)(
+module mc_fabric #(parameter N=26)(
     input wire clk,reset,
     input wire [N-1:0] sel,irq,
     input wire [4:0] cmd,

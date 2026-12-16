@@ -6,7 +6,7 @@ cd "$MC"
 if [[ -z ${N:-} && -f BUILD.txt ]]; then
     N=$(sed -n 's/^N=\([0-9]*\)$/\1/p' BUILD.txt)
 fi
-export N=${N:-24} RUNS=${RUNS:-3000000}
+export N=${N:-26} RUNS=${RUNS:-3000000}
 [[ $N =~ ^[0-9]+$ && $N -ge 1 && $N -le 32 ]]
 for tool in "${CROSS_COMPILE}gcc" riscv64-unknown-elf-gcc qemu-riscv32 dtc cpio python3; do
     command -v "$tool" >/dev/null || { echo "Missing: $tool" >&2; exit 1; }
@@ -34,6 +34,10 @@ if [ "${SIM:-1}" = 1 ]; then
     if [[ -f sim/div_tb.sv ]]; then
         iverilog -g2012 -s div_tb -o "$B/div_tb" rtl/div.sv sim/div_tb.sv
         vvp "$B/div_tb"
+    fi
+    if [[ -f sim/priv_tb.sv ]]; then
+        iverilog -g2012 -s priv_tb -o "$B/priv_tb" rtl/priv.sv sim/priv_tb.sv
+        vvp "$B/priv_tb"
     fi
     bash scripts/bridge_test.sh
     bash scripts/fptest.sh "${FP_ROUNDS:-10000}"

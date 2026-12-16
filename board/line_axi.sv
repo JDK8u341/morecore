@@ -87,3 +87,34 @@ module mc_line_ram #(parameter W=4)(
         assign b_out[32*s+:32]=qb;
     end
 endmodule
+
+// The host aperture and the AXI page mover share the same clock.
+// Read or write just one row in a cycle. The host can update one
+// word without disturbing the other three words in the AXI beat.
+module mc_host_ram(
+    input wire aclk,aen,awrite,
+    input wire [9:0] ai,
+    input wire [31:0] a_in,
+    output wire [31:0] a_out,
+    input wire ben,bwrite,
+    input wire [7:0] bi,
+    input wire [127:0] b_in,
+    output reg [127:0] b_out
+);
+    (* ram_style="block" *) reg [127:0] ram [0:255];
+    reg [1:0] lane;
+    wire [7:0] addr=ben ? bi : ai[9:2];
+    wire [127:0] data=ben ? b_in : {4{a_in}};
+    wire [3:0] wen=ben ? {4{bwrite}} : (aen && awrite ? (4'b1<<ai[1:0]) : 4'd0);
+    integer i;
+    always @(posedge aclk) begin
+        if(aen) lane<=ai[1:0];
+        for(i=0;i<16;i=i+1)
+            if(wen[i/4]) ram[addr][8*i+:8]<=data[8*i+:8];
+        if((aen || ben) && !(|wen)) b_out<=ram[addr];
+`ifndef SYNTHESIS
+        if(ben && aen) $fatal(1,"simultaneous page buffer owners");
+`endif
+    end
+    assign a_out=b_out[32*lane+:32];
+endmodule

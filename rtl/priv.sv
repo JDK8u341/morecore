@@ -1,6 +1,6 @@
 // Supervisor execution environment. Implements the guest-visible bank of
 // CSRs per hart and the SBI directly in hardware. No guest trap leaves PL.
-module mc_priv #(parameter N=24)(
+module mc_priv #(parameter N=26)(
     input wire clk,reset,
     input wire [4:0] h,
     input wire [63:0] ticks,
@@ -71,6 +71,34 @@ module mc_priv #(parameter N=24)(
     wire [31:0] hart_bit=32'h1 << a0[4:0];
     wire [31:0] ipi_mask=a1==32'hffffffff ? 32'hffffffff :
         a1>=32 ? 32'd0 : a0 << a1[4:0];
+    // Decode the two SBI selectors while P_IDLE accepts the request.
+    // Keep the full 32-bit comparisons off the P_SBI writeback path.
+    localparam [3:0] EXT_TIMER=0, EXT_WRITE=1, EXT_READ=2, EXT_SHUTDOWN=3,
+        EXT_BASE=4, EXT_TIME=5, EXT_IPI=6, EXT_RFENCE=7, EXT_HSM=8, EXT_BAD=9;
+    reg [3:0] extension;
+    reg [2:0] function_id;
+    reg modern,invalid_hart,bad_entry,started,available;
+    always @(posedge clk) begin
+        case(a7)
+            0: extension<=EXT_TIMER;
+            1: extension<=EXT_WRITE;
+            2: extension<=EXT_READ;
+            8: extension<=EXT_SHUTDOWN;
+            BASE: extension<=EXT_BASE;
+            TIME: extension<=EXT_TIME;
+            IPI: extension<=EXT_IPI;
+            RFENCE: extension<=EXT_RFENCE;
+            HSM: extension<=EXT_HSM;
+            default: extension<=EXT_BAD;
+        endcase
+        function_id<=|a6[31:3] ? 3'd7 : a6[2:0];
+        modern<=a7>8;
+        invalid_hart<=a0>=N;
+        bad_entry<=|a1[1:0] || a1[31:28]!=8;
+        started<=online[a0[4:0]];
+        available<=a0==BASE || a0==TIME || a0==IPI || a0==RFENCE ||
+                   a0==HSM || a0==1 || a0==2 || a0==8;
+    end
     // Reset storage on a short sweep while the L2 is initialized.
     reg sweeping;
     always @(posedge clk) begin
@@ -175,41 +203,41 @@ module mc_priv #(parameter N=24)(
               endcase
           end
           P_SBI: begin
-              state<=P_DONE; pair<=a7>8;
-              case(a7)
-                1: state<=P_TX;
-                2: begin ret<=rx_valid ? {24'd0,rx_data} : 32'hffffffff; rx_take<=rx_valid; end
-                8: halt<=1;
-                BASE: case(a6)
+              state<=P_DONE; pair<=modern;
+              case(extension)
+                EXT_WRITE: state<=P_TX;
+                EXT_READ: begin ret<=rx_valid ? {24'd0,rx_data} : 32'hffffffff; rx_take<=rx_valid; end
+                EXT_SHUTDOWN: halt<=1;
+                EXT_BASE: case(function_id)
                   0: second<=2; // SBI v0.2
                   1: second<=32'h4d43;
                   2: second<=1;
-                  3: second<={31'd0,(a0==BASE || a0==TIME || a0==IPI || a0==RFENCE || a0==HSM || a0==1 || a0==2 || a0==8)};
+                  3: second<={31'd0,available};
                   4,5,6: second<=0;
                   default: ret<=-2;
                 endcase
-                TIME,0: if(a6==0 || a7==0) begin
+                EXT_TIME,EXT_TIMER: if(function_id==0 || extension==EXT_TIMER) begin
                             deadline[h]<={a1,a0}; stip[h]<=0;
                             changed_hart<=h; changed<=1;
                         end
                         else ret<=-2;
-                IPI: if(a6==0) ssip<=ssip | ipi_mask;
+                EXT_IPI: if(function_id==0) ssip<=ssip | ipi_mask;
                      else ret<=-2;
-                RFENCE: begin
+                EXT_RFENCE: begin
                     // A superset flush is legal. It also avoids separate
                     // shootdown tracking for the implicit ASID of zero.
-                    if(a6==0) fence<=4;
-                    else if(a6==1 || a6==2) fence<=3;
+                    if(function_id==0) fence<=4;
+                    else if(function_id==1 || function_id==2) fence<=3;
                     else ret<=-2;
                 end
-                HSM: begin
-                    if(a6==0) begin
-                        if(a0>=N || |a1[1:0] || a1[31:28]!=8) ret<=-3;
-                        else if(online[a0[4:0]]) ret<=-6;
+                EXT_HSM: begin
+                    if(function_id==0) begin
+                        if(invalid_hart || bad_entry) ret<=-3;
+                        else if(started) ret<=-6;
                         else begin online<=online | hart_bit; boot<=1; end
-                    end else if(a6==2) begin
-                        if(a0>=N) ret<=-3;
-                        else second<={31'b0,!online[a0[4:0]]};
+                    end else if(function_id==2) begin
+                        if(invalid_hart) ret<=-3;
+                        else second<={31'b0,!started};
                     end else ret<=-2;
                 end
                 default: ret<=-2;
