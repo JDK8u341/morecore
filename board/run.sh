@@ -72,6 +72,7 @@ if [[ "$cmd" == test ]]; then
     test_file "shifts-$n" 'SHIFTS ALL PASS'
     test_file "pipe-$n" 'PIPE QEMU ALL PASS'
     test_file "recall-$n" 'RECALL ALL PASS'
+    test_file "returns-$n" 'RETURNS IRQ ALL PASS'
     test_file "mulrate-$n-2048000" 'MULRATE PASS'
     test_file "fdrate-$n-4096" 'FDRATE PASS'
     test_file "fpboard-$n-2000" 'FP ORACLE ALL PASS'

@@ -39,6 +39,8 @@ def report(name):
         check("PIPE QEMU ALL PASS" in v,"mixed instruction stream")
     if (pkg/"images"/f"recall-{n}.bin").exists():
         check("RECALL ALL PASS" in v,"dirty victim and remote owner")
+    if (pkg/"images"/f"returns-{n}.bin").exists():
+        check("RETURNS IRQ ALL PASS" in v,"call stack and timer interrupts")
     fp=v if "FP ORACLE ALL PASS" in v else log("float")
     check("FP ORACLE ALL PASS" in fp and "FAIL" not in fp,"F/D oracle")
     if fp!=v:
@@ -74,6 +76,7 @@ def report(name):
             "linux":rows,"max_temp_sample":max(temp,default=None),"hardware":info}
     if (pkg/"images"/f"fdrate-{n}-4096.bin").is_file():
         values["fma"]=measure_fpu(v,n)
+    values["returns"]="RETURNS IRQ ALL PASS" in v
     values["recall"]="RECALL ALL PASS" in v
     values["pipe"]="PIPE QEMU ALL PASS" in v
     return values
@@ -109,6 +112,8 @@ def render(v):
         f"`reports/board/{name}-*.log` 保存板上验收原始记录。","",
         f"位流 SHA-256 为 `{info['bitstream_sha256']}`。",""])
     pos=lines.index("## 核验文件")-1
+    if v.get("returns"):
+        lines.insert(pos,"- 每核完成 256 轮嵌套调用，核对返回路径和栈指针，所有核心都处理了定时中断。")
     if v.get("pipe"):
         lines.insert(pos,f"- 每核运行 64 组混合整数指令，各重复 16 次，对照 QEMU 的寄存器和内存快照，共校验 {n*16384:,} 字节。")
     if v.get("recall"):
