@@ -32,7 +32,7 @@ module mc_priv #(parameter N=26)(
     localparam TRAP=0, CSR=1, SRET=2, SBI=3, FP=4;
     localparam BASE=32'h10, TIME=32'h54494d45, IPI=32'h735049,
                RFENCE=32'h52464e43, HSM=32'h48534d;
-    localparam P_IDLE=0,P_CSR=1,P_WRITE=2,P_DONE=3,P_TX=4,P_SBI=5;
+    localparam P_IDLE=0,P_CSR=1,P_WRITE=2,P_DONE=3,P_TX=4,P_SBI=5,P_VECTOR=6;
     reg [2:0] state;
     reg [31:0] s_mode,gie,stie,ssie,stip,ssip;
     reg [31:0] status [0:31],vec [0:31],scratch [0:31],epc [0:31],
@@ -64,8 +64,10 @@ module mc_priv #(parameter N=26)(
     wire [31:0] sanitized=wrval & 32'h000c6122;
     wire [31:0] delegated=ssie[h] && ssip[h] ? 32'h80000001 : 32'h80000005;
     wire [31:0] exception=cause==32'hffffffff ? delegated : cause;
-    wire [31:0] vec_base={vec[h][31:2],2'b00};
-    wire [31:0] vec_off=exception[31] && vec[h][0] ? {25'd0,exception[4:0],2'd0} : 0;
+    // The final response cycle also has room for the stvec adder.
+    // Split it from hart selection and interrupt priority encoding.
+    reg [29:0] vec_base;
+    reg [4:0] vec_off;
     reg [4:0] init;
     integer i;
     wire [31:0] hart_bit=32'h1 << a0[4:0];
@@ -127,7 +129,9 @@ module mc_priv #(parameter N=26)(
                     epc[h]<=epc_in; stval[h]<=tval; scause[h]<=exception;
                     s_mode[h]<=1; gie[h]<=0;
                     status[h][8]<=supervisor; status[h][5]<=sr[1]; status[h][1]<=0;
-                    nextpc<=vec_base+vec_off;
+                    vec_base<=vec[h][31:2];
+                    vec_off<=exception[31] && vec[h][0] ? exception[4:0] : 0;
+                    state<=P_VECTOR;
                 end
                 SRET: begin
                     if(!supervisor) illegal<=1;
@@ -244,6 +248,10 @@ module mc_priv #(parameter N=26)(
               endcase
           end
           P_TX: if(tx_ready) state<=P_DONE;
+          P_VECTOR: begin
+              nextpc<={vec_base+{25'd0,vec_off},2'b00};
+              done<=1; state<=P_IDLE;
+          end
           P_DONE: begin done<=1; state<=P_IDLE; end
           default: state<=P_IDLE;
         endcase

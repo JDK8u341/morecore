@@ -92,6 +92,14 @@ module mc_hub #(parameter N=26)(
         if(state==FP_SAVE) freg[{h,ins[11:7]}]<=fout;
     end
     wire priv,sum,mxr,fp_on;
+    // GET holds the hart index for at least seven clocks before DECODE.
+    // Register the wide CSR bank selection before permission checks.
+    // RESUME still samples the live privilege after TRAP or SRET.
+    reg decode_priv,decode_fp;
+    always @(posedge clk) begin
+        decode_priv<=priv;
+        decode_fp<=fp_on;
+    end
     wire [2:0] frm;
     wire [31:0] satp;
     wire fp_done,fp_illegal,fp_int;
@@ -220,11 +228,13 @@ module mc_hub #(parameter N=26)(
             2: cmd=VA;
             3: cmd=PA;
             4: cmd=COUNT;
+            // Speculate the two SBI selectors in free slots while the
+            // instruction word returns. Only an ECALL can consume them.
+            5: if(req==ASSIST) begin cmd=RDREG; idx=16; end
+            6: if(req==ASSIST) begin cmd=RDREG; idx=17; end
             7: begin cmd=RDREG; idx[4:0]=is_ecall ? 5'd10 : ins[19:15]; end
             8: begin cmd=RDREG; idx[4:0]=is_ecall ? 5'd11 : ins[24:20]; end
             9: begin cmd=RDREG; idx=12; end
-            10: begin cmd=RDREG; idx=16; end
-            11: begin cmd=RDREG; idx=17; end
             default: ;
           endcase
           MAP_PAGE: begin cmd=MAP; din={15'd0,writable,translated[27:12]}; end
@@ -317,6 +327,9 @@ module mc_hub #(parameter N=26)(
                           TRANSLATE_R,TRANSLATE_W: translate(result,{1'b0,req==TRANSLATE_W},DMAP);
                           INTERRUPT: exception(32'hffffffff,0);
                           BAD_PC: exception(0,{result[31:1],1'b0});
+                          ASSIST: if(op==7'h0f ||
+                              (op==7'h73 && ins[14:12]==0 && !is_ecall))
+                              state<=DECODE;
                           default: ;
                         endcase
                     end
@@ -327,24 +340,38 @@ module mc_hub #(parameter N=26)(
                             go<=1; state<=REFILL;
                         end
                     end
-                    9: begin f2<=fq; instret<=ins[27] ? instret_hi : result; end
+                    9: begin
+                        f2<=fq; instret<=ins[27] ? instret_hi : result;
+                        // By now effective addresses, store FP data and
+                        // both halves of instret are available. Dispatch
+                        // operations that require no general register.
+                        if((req==ASSIST && (op==7'h07 || op==7'h27 ||
+                           (op==7'h2f && is_lr) ||
+                           (op==7'h73 && !is_ecall && (ins[14] || ins[19:15]==0)))) ||
+                           (req==UNALIGNED && op==7'h03)) begin
+                            rs1<=0;
+                            state<=DECODE;
+                        end
+                    end
                     10: begin
-                        f3<=fq;
+                        f3<=fq; a6<=result;
                         // A fused instruction or a register-only FP op
                         // has all three inputs now. FCVT from integer and
                         // FMV from integer still wait for the GPR port.
                         if(req==ASSIST && ((op[6:4]==3'b100 && op[1:0]==3) ||
                            (op==7'h53 && fn!=26 && fn!=30))) begin
-                            if(fp_on) begin
+                            if(decode_fp) begin
                                 resume_pc<=pc+4; retire<=1; state<=FP_EXEC;
                             end else exception(2,ins);
                         end
                     end
-                    12: begin rs1<=result; a0<=result; end
+                    11: a7<=result;
+                    12: begin
+                        rs1<=result; a0<=result;
+                        if(req==ASSIST && op==7'h73 && !is_ecall) state<=DECODE;
+                    end
                     13: begin rs2<=result; a1<=result; if(!is_ecall) state<=DECODE; end
-                    14: a2<=result;
-                    15: a6<=result;
-                    16: begin a7<=result; state<=DECODE; end
+                    14: begin a2<=result; state<=DECODE; end
                     default: ;
                   endcase
               end
@@ -356,14 +383,14 @@ module mc_hub #(parameter N=26)(
                     7'h73: begin
                         if(ins[14:12]!=0) environment_call(CSR);
                         else if(is_ecall) begin
-                            if(priv) environment_call(SBI);
+                            if(decode_priv) environment_call(SBI);
                             else exception(8,0);
                         end else if(ins==32'h00100073) exception(3,pc);
-                        else if(ins==32'h10200073 && priv) environment_call(SRET);
-                        else if(ins==32'h10500073 && priv) begin
+                        else if(ins==32'h10200073 && decode_priv) environment_call(SRET);
+                        else if(ins==32'h10500073 && decode_priv) begin
                             if(|(wakeup & who)) state<=RESUME;
                             else begin sleeping<=sleeping | who; state<=ARB1; end
-                        end else if(ins[31:25]==7'h09 && ins[11:7]==0 && priv) begin
+                        end else if(ins[31:25]==7'h09 && ins[11:7]==0 && decode_priv) begin
                             fence<=2; state<=FENCE_OUT;
                         end else exception(2,ins);
                     end
@@ -379,12 +406,12 @@ module mc_hub #(parameter N=26)(
                     end
                     7'h07,7'h27: begin
                         upper<=0;
-                        if(!fp_on || ins[14:13]!=1) exception(2,ins);
+                        if(!decode_fp || ins[14:13]!=1) exception(2,ins);
                         else if(|va[1:0] || (wide && va[2])) exception(is_fpstore ? 6 : 4,va);
                         else translate(va,{1'b0,is_fpstore},FPMEM);
                     end
                     7'h43,7'h47,7'h4b,7'h4f,7'h53:
-                        if(!fp_on) exception(2,ins); else state<=FP_EXEC;
+                        if(!decode_fp) exception(2,ins); else state<=FP_EXEC;
                     default: exception(2,ins);
                   endcase
               end
@@ -427,7 +454,8 @@ module mc_hub #(parameter N=26)(
                           boot_hart<=a0; boot_pc<=a1; boot_arg<=a2; launch_secondary<=1;
                       end
                       fence<=priv_fence;
-                      state<=priv_fence!=0 ? FENCE_OUT : GPR;
+                      state<=priv_fence!=0 ? FENCE_OUT :
+                             (action==SBI || (action==CSR && rd!=0)) ? GPR : RESUME;
                   end
               end
               FENCE_OUT: state<=GPR;

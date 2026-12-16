@@ -29,7 +29,7 @@ module priv_tb;
             while(!done && timeout<12) begin
                 @(negedge clk); timeout=timeout+1;
             end
-            if(done!==1 || illegal!==0 || nextpc!==pc+4)
+            if(done!==1 || illegal!==0 || ((op!=0 && op!=2) && nextpc!==pc+4))
                 $fatal(1,"priv timeout or unexpected trap op %d",op);
             checks=checks+1;
         end
@@ -90,7 +90,38 @@ module priv_tb;
             csr('h003,0,0,((i%5)<<5)|i|1);
             csr('h100,0,0,'h80006000);
         end
-        $display("SBI and per-hart FCSR PASS %0d transactions",checks);
+        // Direct and vectored traps, including a carry through the low
+        // bits of the base and simultaneous SSIP and timer requests.
+        for(i=0;i<N;i=i+1) begin
+            h=i;
+            pc='h80400000+i*4;
+            csr('h105,1,'h80000ffd+i*4096,0);
+            csr('h104,1,'h22,0);
+            sbi(0,0,0,0,0,0,0,0);
+            repeat(38) @(negedge clk);
+            if(wakeup[i]!==1) $fatal(1,"timer request not seen");
+            cause='hffffffff;
+            launch(0);
+            if(nextpc!=='h80001010+i*4096) $fatal(1,"timer vector %h",nextpc);
+            csr('h142,0,0,'h80000005);
+            launch(2);
+            if(nextpc!==pc) $fatal(1,"timer SRET");
+            csr('h144,1,2,32);
+            csr('h144,0,0,34);
+            launch(0);
+            if(nextpc!=='h80001000+i*4096) $fatal(1,"software vector %h",nextpc);
+            csr('h142,0,0,'h80000001);
+            launch(2);
+            if(nextpc!==pc) $fatal(1,"software SRET");
+            cause=13;
+            launch(0);
+            if(nextpc!=='h80000ffc+i*4096) $fatal(1,"exception vector %h",nextpc);
+            csr('h105,1,'h80000ffc+i*4096,'h80000ffd+i*4096);
+            cause='hffffffff;
+            launch(0);
+            if(nextpc!=='h80000ffc+i*4096) $fatal(1,"direct interrupt %h",nextpc);
+        end
+        $display("SBI, per-hart FCSR and trap vectors PASS %0d transactions",checks);
         $finish;
     end
 endmodule
