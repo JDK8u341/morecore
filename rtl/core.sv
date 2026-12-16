@@ -1,0 +1,446 @@
+// One independent, in-order RV32 execution pipeline.
+// F/Q/D/X/M/T/W. T is the commit point, with precise restart at tpc.
+// I$: virtually tagged, includes privilege, flushed on address space changes.
+// D$: two-way virtually indexed, physically tagged, write back. Only an
+// exclusive grant permits writes. The hub is the sole writer of tags.
+module mc_core(
+    input wire clk, reset,
+    input wire sel, irq,
+    input wire [4:0] cmd,
+    input wire [9:0] idx,
+    input wire [31:0] din,
+    output reg div_req,
+    output wire [65:0] div_operands,
+    input wire div_ack,
+    input wire [31:0] div_result,
+    output reg pending,
+    output wire retire_phase,
+    output reg [3:0] kind,
+    output reg [31:0] dout,
+    output reg dirty
+);
+    `include "link.svh"
+    localparam [6:0] OP=7'h33, IMM=7'h13, LD=7'h03, ST=7'h23,
+        LUI=7'h37, AUIPC=7'h17, BR=7'h63, JAL=7'h6f, JALR=7'h67,
+        FENCE=7'h0f, FPST=7'h27, ATOM=7'h2f;
+
+    reg active, priv;
+    reg [31:0] fpc,qpc,dpc,xpc,mpc,tpc;
+    reg [31:0] qi,di,xi,mi,ti;
+    reg qv,dv,xv,mv,tv,wv,qhit,dhit,xmiss,mmiss,tmiss,mslow,tslow;
+    reg [4:0] xd,md,td,wd;
+    reg [31:0] ximm,ma,ta,ms,ts,tr,wr;
+    reg xload,xstore,xmul,xbranch,xjump,xsub,xslow;
+    reg xusepc,xzero,xuseimm,xlate,mlate;
+    reg mload,mstore,mmul,tload,tstore,tmul;
+    reg [1:0] fa,fb;
+    (* shreg_extract="no" *) reg [29:0] qlink,dlink,xlink,mlink,tlink;
+    wire [29:0] seq_pc=fpc[31:2]+1'b1;
+    // A DSP accumulator supplies the low 32 bits and a rollover phase.
+    // The hub extends the count to 64 bits. GET cannot observe this
+    // bank until the hart is stopped and all late increments have landed.
+    (* use_dsp="yes" *) reg [32:0] retired;
+    reg increment;
+    assign retire_phase=retired[32];
+    // Capture the most recent valid instruction for the service port.
+    // A kill simply clears the valid bits. The T datapath is free-running.
+    reg [31:0] req_pc,req_ins,req_va;
+    reg [31:0] req_rhs;
+    assign div_operands={req_ins[13:12],req_rhs,req_va};
+    reg [15:0] req_page;
+    wire issue_stop;
+    wire [4:0] rs1=di[19:15],rs2=di[24:20];
+    wire [6:0] op=di[6:0];
+    wire [2:0] fun=di[14:12];
+    wire mul=op==OP && di[31:25]==7'h01 && !di[14];
+    wire shift=(op==OP || op==IMM) && !(op==OP && di[31:25]==1) && fun[1:0]==1;
+    reg xshift,mhi,thi;
+    wire divide=op==OP && di[31:25]==7'h01 && di[14];
+    reg xdiv,mdiv,tdiv,xcmpimm;
+    reg [2:0] xlogic;
+    wire writes=op==OP || op==IMM || op==LD || op==LUI || op==AUIPC || op==JAL || op==JALR;
+    wire [4:0] dest=writes ? di[11:7] : 5'b0;
+    reg uses_a,uses_b;
+    wire dep_x=xd!=0 && ((uses_a && rs1==xd) || (uses_b && rs2==xd));
+    wire dep_m=md!=0 && ((uses_a && rs1==md) || (uses_b && rs2==md));
+    // Avoid same-address block RAM read/write even with disjoint byte masks.
+    wire stall=dhit && dv && ((xv && ((dep_x && (xload || xmul || xlate || xjump)) || (xstore && op==LD))) ||
+                         (mv && dep_m && (mload || mmul)));
+    wire run=sel && cmd==RUN;
+    wire flush=sel && cmd==FLUSH;
+    wire ic_flush=flush || (sel && cmd==FENCEI);
+    wire ival;
+    mc_valid64 ic_valid(.clk(clk),.clear(reset || ic_flush),
+        .set(sel && cmd==ITAG),.write_index(req_pc[11:6]),
+        .read_index(fpc[11:6]),.hit0(ival),.hit1());
+    (* ram_style="distributed" *) reg [20:0] itag [0:63];
+    (* ram_style="block" *) reg [31:0] ic [0:1023];
+    always @(posedge clk) begin
+        // Sv32 translation preserves the 4 KiB page offset. Reuse the
+        // local PC for the set to avoid broadcasting a high-fanout decoder.
+        if(sel && cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<=din;
+        if(!stall) qi<=ic[fpc[11:2]];
+        if(sel && cmd==ITAG) itag[req_pc[11:6]]<={priv,req_pc[31:12]};
+        if(!stall) begin
+            qhit<=ival && itag[fpc[11:6]]=={priv,fpc[31:12]};
+            qpc<=fpc;
+            di<=qi; dpc<=qpc; dhit<=qhit;
+            // A correctly predicted F redirects before Q. Keep a separate
+            // sequential link for JAL(R), DIV and misprediction recovery.
+            qlink<=seq_pc;
+            dlink<=qlink;
+            // Predecode actual operands. Immediate bits in rs2's position
+            // must not create load-use stalls on unrelated instructions.
+            uses_a<=qi[6:0]!=LUI && qi[6:0]!=AUIPC && qi[6:0]!=JAL;
+            uses_b<=qi[6:0]==OP || qi[6:0]==ST || qi[6:0]==BR;
+        end
+        // Discard speculative instructions at a remote fence. Instructions
+        // at commit on this edge precede the fence, younger ones refetch.
+        if(ic_flush) begin qhit<=0; dhit<=0; end
+    end
+
+    // Both register-file read ports are local. During a precise stop the
+    // controller can inspect or update any GPR through the same ports.
+    (* ram_style="distributed" *) reg [31:0] rf [0:31];
+    integer k;
+    initial for(k=0;k<32;k=k+1) rf[k]=0;
+    wire extwr=sel && cmd==WRREG && idx[4:0]!=0;
+    always @(posedge clk) begin
+        if(extwr || (wv && wd!=0)) rf[extwr ? idx[4:0] : wd]<=extwr ? din : wr;
+    end
+    // Do the two RF accesses in D. Forward a simultaneous W write here
+    // so that a dependent X instruction always observes the newer value.
+    reg [31:0] ra,rb;
+    wire [4:0] rfa=active ? rs1 : idx[4:0];
+    wire [31:0] rfa_data=rf[rfa];
+    always @(posedge clk) begin
+        ra<=(wv && wd!=0 && wd==rs1) ? wr : rfa_data;
+        rb<=(wv && wd!=0 && wd==rs2) ? wr : rf[rs2];
+    end
+    // Resolve priority once in decode. Each X-stage bit now needs
+    // four data inputs and two select bits, fitting one LUT6.
+    wire [31:0] a=fa[1] ? (fa[0] ? wr : tr) : (fa[0] ? ma : ra);
+    wire [31:0] b=fb[1] ? (fb[0] ? wr : tr) : (fb[0] ? ma : rb);
+
+    reg [31:0] imm;
+    reg fast;
+    always @* begin
+        case(op)
+          LUI,AUIPC: imm={di[31:12],12'b0};
+          BR: imm={{20{di[31]}},di[7],di[30:25],di[11:8],1'b0};
+          ST,FPST: imm={{20{di[31]}},di[31:25],di[11:7]};
+          JAL: imm={{12{di[31]}},di[19:12],di[20],di[30:21],1'b0};
+          ATOM,OP: imm=0;
+          default: imm={{20{di[31]}},di[31:20]};
+        endcase
+        case(op)
+          LUI,AUIPC,JAL: fast=1;
+          JALR,FENCE: fast=fun==0;
+          BR: fast=fun[2:1]!=2'b01;
+          ST: fast=fun<=2;
+          LD: fast=fun<=2 || fun==4 || fun==5;
+          OP: fast=di[31:25]==0 || mul ||
+                   (di[31:25]==7'h20 && (fun==0 || fun==5));
+          IMM: fast=(fun!=1 && fun!=5) || di[31:25]==0 || (fun==5 && di[31:25]==7'h20);
+          default: fast=0;
+        endcase
+    end
+    always @(posedge clk) begin
+        xi<=di; xpc<=dpc; xd<=dest; ximm<=imm;
+        xload<=op==LD; xstore<=op==ST; xmul<=mul || shift; xshift<=shift;
+        xlate<=(op==OP || op==IMM) && fun!=0;
+        xjump<=op==JAL || op==JALR; xbranch<=op==BR;
+        xusepc<=op==AUIPC || op==JAL || op==BR;
+        // Pass the dividend through the address adder unchanged. Both
+        // integer arguments are captured after all forwarding, at commit.
+        xzero<=op==LUI; xuseimm<=op!=OP || divide;
+        xdiv<=divide; mdiv<=xdiv; tdiv<=mdiv;
+        xcmpimm<=op==IMM;
+        xlogic<=op==BR ? {2'b01,fun[1]} : fun;
+        xsub<=op==OP && di[30] && fun==0;
+        xmiss<=!dhit || ic_flush; xslow<=!fast;
+        fa<=xv && xd!=0 && xd==rs1 ? 1 : mv && md!=0 && md==rs1 ? 2 :
+            tv && td!=0 && td==rs1 ? 3 : 0;
+        fb<=xv && xd!=0 && xd==rs2 ? 1 : mv && md!=0 && md==rs2 ? 2 :
+            tv && td!=0 && td==rs2 ? 3 : 0;
+        xlink<=dlink; mlink<=xlink; tlink<=mlink;
+    end
+
+    wire [31:0] lhs=xusepc ? xpc : xzero ? 0 : a;
+    wire [31:0] rhs=xuseimm ? ximm : b;
+    wire [31:0] sum=lhs + (rhs ^ {32{xsub}}) + {31'b0,xsub};
+    wire [31:0] logic_value;
+    wire mlt;
+    mc_logic logic_unit(.clk(clk),.a(a),.b(xcmpimm ? ximm : b),.op(xlogic),
+        .value(logic_value),.lt(mlt));
+    reg meq,mjump,mbranch;
+    wire mcond=(mi[14] ? mlt : meq) ^ mi[12];
+    wire mtaken=mjump || (mbranch && mcond);
+    // Speculative, private 512-entry branch target buffer. A short tag
+    // filters aliases. No prediction can retire without verifying the
+    // direction and full target against both operands after forwarding.
+    (* ram_style="block" *) reg [35:0] btb [0:511];
+    reg [35:0] pq;
+    reg pvalid,qpred,dpred,xpred,mpred;
+    // X carries the successor PC, even for a D stall (xpc always clocks).
+    // The simulation scoreboard independently checks its provenance.
+`ifndef SYNTHESIS
+    reg [29:0] qtarget,dtarget,xtarget,mtarget;
+`endif
+    wire train=mv && !mmiss && !mslow && (mbranch || mjump || mpred);
+    wire predict=pvalid && pq[35] && pq[34:30]==fpc[15:11];
+    wire mredirect=!mmiss && ((mtaken!=mpred) || (mpred && ma[31:2]!=xpc[31:2]));
+    wire [31:0] fallthrough={mlink,2'b0};
+    integer bt;
+    initial for(bt=0;bt<512;bt=bt+1) btb[bt]=0;
+    always @(posedge clk) begin
+        if(train) btb[mpc[10:2]]<={mtaken,mpc[15:11],ma[31:2]};
+        if(!stall) begin
+            // Fetch the prediction one beat ahead so a taken prediction
+            // needs no bubble. Do not use the entry on a redirected fetch
+            // or a simultaneous write to the same BRAM address.
+            pq<=btb[seq_pc[8:0]];
+            pvalid<=active && !predict && !(train && mpc[10:2]==seq_pc[8:0]);
+            qpred<=predict;
+            dpred<=qpred;
+        end
+        if(reset || !active || issue_stop || (mredirect && mv) || run || div_ack)
+            pvalid<=0;
+        xpred<=dpred;
+        mpred<=xpred;
+`ifndef SYNTHESIS
+        if(!stall) begin qtarget<=pq[29:0]; dtarget<=qtarget; end
+        xtarget<=dtarget;
+        mtarget<=xtarget;
+        if(!reset && mv && mpred && xpc[31:2]!=mtarget) $fatal(1,"bad successor PC");
+`endif
+    end
+    always @(posedge clk) begin
+        meq<=a==b; mjump<=xjump; mbranch<=xbranch; mlate<=xlate;
+    end
+    // Share the local multiplier with shifts. For a right shift by k
+    // the high 32 bits of a * 2^(32-k) give the result. For k=0 use
+    // the low half of a * 1, including negative arithmetic operands.
+    wire [31:0] scale;
+    genvar g;
+    for(g=0;g<32;g=g+1) begin : power
+        localparam [4:0] left=g, right=5'd0-left;
+        assign scale[g]=xi[14] ? rhs[4:0]==right : rhs[4:0]==left;
+    end
+    // The address adder feeds M directly.
+    wire [31:0] late_result=mi[14] ? logic_value : {31'd0,mlt};
+    reg signed [32:0] mx,my;
+    (* use_dsp="yes" *) reg signed [65:0] prod;
+    reg tbadpc;
+    always @(posedge clk) begin
+        mx<={a[31] && (xshift ? xi[14] && xi[30] : !xi[13] || !xi[12]),a};
+        my<=xshift ? {1'b0,scale} : {xi[13] ? 1'b0 : b[31],b};
+        mhi<=xshift ? xi[14] && |rhs[4:0] : |xi[13:12];
+        thi<=mhi;
+        prod<=mx*my;
+        ma<=sum; ms<=b; mi<=xi; mpc<=xpc; md<=xd;
+        mload<=xload; mstore<=xstore; mmul<=xmul; mmiss<=xmiss || ic_flush; mslow<=xslow;
+        ta<=ma; ts<=ms; tr<=mjump ? fallthrough : mlate ? late_result : ma;
+        ti<=mi; tpc<=mpc; td<=md;
+        tload<=mload; tstore<=mstore; tmul<=mmul; tmiss<=mmiss || ic_flush; tslow<=mslow;
+        tbadpc<=!mmiss && mtaken && ma[1];
+    end
+
+    // Two-way DTLB. Stack and data pages separated by multiples of 128 KiB
+    // must coexist without a trip to the shared walker on every reference.
+    (* ram_style="distributed" *) reg [32:0] tlb0 [0:31],tlb1 [0:31];
+    (* ram_style="distributed" *) reg tnext [0:31];
+    wire [4:0] tsno=ma[16:12],rsno=req_va[16:12];
+    wire [32:0] te0=tlb0[tsno],te1=tlb1[tsno];
+    wire tv0,tv1;
+    wire tm0=tv0 && te0[32:17]=={priv,ma[31:17]};
+    wire tm1=tv1 && te1[32:17]=={priv,ma[31:17]};
+    reg [15:0] page;
+    reg mapped,map_way,req_way;
+    wire install=sel && cmd==MAP;
+    mc_valid64 #(.DUAL(1)) tlb_valid(.clk(clk),
+        .clear(reset || flush || (sel && cmd==FLUSH_D)),
+        .set(install),.write_index({rsno,req_way}),.read_index({tsno,1'b0}),
+        .hit0(tv0),.hit1(tv1));
+    always @(posedge clk) begin
+        if(install && !req_way) tlb0[rsno]<={priv,req_va[31:17],din[16:0]};
+        if(install &&  req_way) tlb1[rsno]<={priv,req_va[31:17],din[16:0]};
+        if(install) tnext[rsno]<=!req_way;
+        // A PTE dirty-bit upgrade must replace the old mapping in place.
+        map_way<=tm1 || (!tm0 && tv0 && (!tv1 || tnext[tsno]));
+        mapped<=(tm0 && (!mstore || te0[16])) || (tm1 && (!mstore || te1[16]));
+        page<=tm1 ? te1[15:0] : te0[15:0];
+        if(tv) begin
+            req_pc<=tpc; req_ins<=ti; req_va<=ta; req_page<=page; req_way<=map_way;
+            req_rhs<=ts;
+        end
+    end
+    (* ram_style="distributed" *) reg [17:0] dtag0 [0:63],dtag1 [0:63];
+    (* ram_style="distributed" *) reg next_way [0:63];
+    wire [5:0] set_no=idx[9:4];
+    wire probed=cmd==PROBE_X || cmd==PROBE_S;
+    reg [17:0] victim0,victim1;
+    reg [15:0] probe_page;
+    reg [5:0] probe_set;
+    reg probe_valid,probe_evict,probe_x,probe_way;
+    // The service port shares the LUTRAM write address. Probes are
+    // separated by S_COMPARE and S_RESP. The independent M-stage port
+    // continues to look up a local line every cycle.
+    wire [5:0] tag_idx=probe_valid ? probe_set : set_no;
+    always @(posedge clk) begin
+        victim0<=dtag0[tag_idx]; victim1<=dtag1[tag_idx];
+        probe_way<=next_way[set_no]; probe_page<=din[15:0]; probe_set<=set_no;
+        probe_valid<=!reset && sel && (probed || cmd==EVICT);
+        probe_evict<=cmd==EVICT; probe_x<=cmd==PROBE_X;
+    end
+    wire match0=victim0[17] && victim0[15:0]==probe_page;
+    wire match1=victim1[17] && victim1[15:0]==probe_page;
+    // EVICT precedes every refill, including upgrades. Reuse an existing
+    // tag before choosing an empty way or a round-robin victim.
+    wire choose1=match1 || (!match0 && victim0[17] && (!victim1[17] || probe_way));
+    wire invalid0=probe_valid && (probe_evict ? !choose1 : match0 && (probe_x || victim0[16]));
+    wire invalid1=probe_valid && (probe_evict ?  choose1 : match1 && (probe_x || victim1[16]));
+    reg fill_way,drain_way;
+    reg [15:0] oldpage;
+    always @(posedge clk) begin
+        if(probe_valid && probe_evict) fill_way<=choose1;
+        if(probe_valid) begin
+            dirty<=(invalid0 && victim0[17:16]==3) || (invalid1 && victim1[17:16]==3);
+            oldpage<=invalid1 ? victim1[15:0] : victim0[15:0];
+            drain_way<=invalid1;
+        end
+        if(sel && cmd==DTAG) next_way[set_no]<=!fill_way;
+        // Lower bits of an invalid tag are ignored. Use the same data
+        // input for fill, reset and invalidate and vary only validity.
+        if((sel && cmd==DTAG && !fill_way) || invalid0 || cmd==SCRUB)
+            dtag0[tag_idx]<={cmd==DTAG,din[16:0]};
+        if((sel && cmd==DTAG && fill_way) || invalid1 || cmd==SCRUB)
+            dtag1[tag_idx]<={cmd==DTAG,din[16:0]};
+    end
+    wire [17:0] line0=dtag0[ma[11:6]],line1=dtag1[ma[11:6]];
+    reg hit0,hit1,conflict;
+    always @(posedge clk) begin
+        hit0<=line0[17] && (!mstore || line0[16]) &&
+              ((tm0 && line0[15:0]==te0[15:0]) || (tm1 && line0[15:0]==te1[15:0]));
+        hit1<=line1[17] && (!mstore || line1[16]) &&
+              ((tm0 && line1[15:0]==te0[15:0]) || (tm1 && line1[15:0]==te1[15:0]));
+        // A snoop on this same edge can invalidate either tag sampled
+        // in M. Restart the memory access instead of using a stale grant.
+        conflict<=probe_valid && probe_set==ma[11:6];
+    end
+    wire hit=(hit0 || hit1) && !conflict;
+    wire drain=sel && cmd==DRAIN && dirty;
+    reg stolen;
+    wire fill=sel && cmd==DWORD;
+    (* ram_style="block" *) reg [31:0] dc0 [0:1023],dc1 [0:1023];
+    reg [31:0] q0,q1;
+    wire [31:0] q=hit1 ? q1 : q0;
+    wire [9:0] di_addr=drain ? idx : ma[11:2];
+    wire [9:0] dw_addr=fill ? idx : ta[11:2];
+    wire [3:0] mask=ti[13] ? 4'b1111 : ti[12] ? (ta[1] ? 4'b1100 : 4'b0011) : 4'b0001 << ta[1:0];
+    wire [31:0] dw_data=fill ? din : ti[13] ? ts : ti[12] ? {2{ts[15:0]}} : {4{ts[7:0]}};
+    wire [3:0] enables=(tv && tstore && !issue_stop) ? mask : 4'h0;
+    wire [3:0] we0=fill ? {4{!fill_way}} : (hit0 ? enables : 4'h0);
+    wire [3:0] we1=fill ? {4{fill_way}} : (hit1 ? enables : 4'h0);
+    always @(posedge clk) begin
+        stolen<=drain;
+        q0<=dc0[di_addr]; q1<=dc1[di_addr];
+        if(we0[0]) dc0[dw_addr][7:0]<=dw_data[7:0];
+        if(we0[1]) dc0[dw_addr][15:8]<=dw_data[15:8];
+        if(we0[2]) dc0[dw_addr][23:16]<=dw_data[23:16];
+        if(we0[3]) dc0[dw_addr][31:24]<=dw_data[31:24];
+        if(we1[0]) dc1[dw_addr][7:0]<=dw_data[7:0];
+        if(we1[1]) dc1[dw_addr][15:8]<=dw_data[15:8];
+        if(we1[2]) dc1[dw_addr][23:16]<=dw_data[23:16];
+        if(we1[3]) dc1[dw_addr][31:24]<=dw_data[31:24];
+    end
+    wire [15:0] half=ta[1] ? q[31:16] : q[15:0];
+    wire [7:0] octet=ta[0] ? half[15:8] : half[7:0];
+    wire [31:0] ldval=ti[13] ? q : ti[12] ? {{16{!ti[14] && half[15]}},half} :
+                                               {{24{!ti[14] && octet[7]}},octet};
+    wire misaligned=(ti[13] && |ta[1:0]) || (ti[12] && ta[0]);
+    wire memory=tload || tstore;
+    wire need_map=!mapped || flush;
+    wire badmem=memory && (misaligned || need_map || !hit || (stolen && tload));
+    assign issue_stop=tv && (irq || tmiss || tslow || tbadpc || badmem);
+    // A snoop may steal the cache read port. Retrying is always safe before
+    // architectural writeback, including for interruptible store instructions.
+    always @(posedge clk) begin
+        increment<=!reset && ((tv && !issue_stop) || div_ack || (run && idx[1]));
+        if(reset) retired<=0;
+        else if(increment) retired<=retired+1;
+    end
+    always @(posedge clk) begin
+        if(reset) begin
+            pending<=0; active<=0; priv<=1; div_req<=0;
+            qv<=0; dv<=0; xv<=0; mv<=0; tv<=0; wv<=0;
+            fpc<=0;
+        end else begin
+            wv<=tv && !issue_stop;
+            wd<=td;
+            wr<=tload ? ldval : tmul ? (thi ? prod[63:32] : prod[31:0]) : tr;
+            if(active && !stall) begin
+                fpc<=predict ? {pq[29:0],2'b0} : {seq_pc,2'b0};
+                qv<=active; dv<=qv;
+            end
+            xv<=dv && !stall;
+            mv<=xv;
+            tv<=mv;
+            if(mredirect && mv) begin
+                fpc<=mtaken ? {ma[31:1],1'b0} : fallthrough;
+                qv<=0; dv<=0; xv<=0; mv<=0;
+            end
+            if(issue_stop) begin
+                active<=0; pending<=1;
+                qv<=0; dv<=0; xv<=0; mv<=0; tv<=0;
+                if(irq) kind<=INTERRUPT;
+                else if(tmiss) kind<=FETCH;
+                else if(tdiv) begin
+                    // Keep the fall-through PC parked in F during a divide.
+                    // The divider only restarts issue after writing the GPR.
+                    div_req<=1; pending<=0; fpc<={tlink,2'b0};
+                end
+                else if(tslow) kind<=ASSIST;
+                else if(tbadpc) kind<=BAD_PC;
+                else if(misaligned) kind<=UNALIGNED;
+                else if(need_map) kind<=tstore ? TRANSLATE_W : TRANSLATE_R;
+                else kind<=tstore ? OWN_LINE : READ_LINE;
+            end
+            if(flush && pending && (kind==OWN_LINE || kind==READ_LINE))
+                kind<=kind==OWN_LINE ? TRANSLATE_W : TRANSLATE_R;
+            if(div_ack) begin
+                div_req<=0; active<=1;
+                wv<=1; wd<=req_ins[11:7]; wr<=div_result;
+            end
+            if(run) begin
+                active<=1; pending<=0; fpc<=din; priv<=idx[0];
+                qv<=0; dv<=0; xv<=0; mv<=0; tv<=0;
+            end
+        end
+    end
+    // Shared response tree is registered both here and at the cluster root.
+    always @(posedge clk) begin
+        dout<=0;
+        if(sel) case(cmd)
+            PC: dout<=req_pc;
+            INS: dout<=req_ins;
+            VA: dout<=req_va;
+            PA: dout<={4'b1000,req_page,req_va[11:0]};
+            RDREG: dout<=rfa_data;
+            PROBE_RESULT: dout<=dirty ? {16'h8000,oldpage} : 0;
+            COUNT: dout<=retired[31:0];
+            default: dout<=0;
+        endcase
+        if(stolen) dout<=drain_way ? q1 : q0;
+    end
+`ifndef SYNTHESIS
+    always @(posedge clk) if(!reset) begin
+        if(probe_valid && sel && (probed || cmd==EVICT || cmd==DTAG))
+            $fatal(1,"overlapping tag commands");
+        if(div_ack && fpc!=req_pc+4) $fatal(1,"divider resume");
+        if(qv && fpc!=(qpred ? {qtarget,2'b0} : qpc+4)) $fatal(1,"fetch invariant");
+        if(mv && (mjump || mbranch) && !mmiss && {mlink,2'b0}!=mpc+4) $fatal(1,"link PC");
+        if(sel && cmd==RDREG && active) $fatal(1,"GPR port conflict");
+    end
+`endif
+endmodule

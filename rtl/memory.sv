@@ -1,0 +1,121 @@
+// Central coherence sequencer. At most one hart may own a writable line.
+// A requester first evicts its own selected victim. Then a shared
+// probe recalls a dirty owner, or an exclusive probe invalidates all copies.
+// An L2 eviction need not be inclusive: every read probes L1 before use.
+module mc_memory #(parameter N=14,L=17)(
+    input wire clk,reset,
+    input wire start,
+    input wire [2:0] op,
+    input wire [N-1:0] who,
+    input wire [27:0] addr,
+    input wire [31:0] wdata,
+    output reg ready,
+    output wire initialized,
+    output reg [31:0] rdata,
+    output reg [N-1:0] sel,
+    output reg [4:0] cmd,
+    output reg [9:0] idx,
+    output reg [31:0] din,
+    input wire [31:0] result,
+    output wire dram_start,dram_store,
+    output wire [27:6] dram_addr,
+    output wire dram_we,
+    output wire [3:0] dram_widx,
+    output wire [31:0] dram_wdata,
+    input wire dram_done,
+    output wire [3:0] dram_ridx,
+    input wire [31:0] dram_rdata,
+    output wire [31:0] misses
+);
+    `include "link.svh"
+    localparam S_IDLE=0, S_PROBE=1, S_RESP=2, S_WAIT=3, S_OPEN=4,
+        S_CHECK=5, S_DRAIN=6, S_FILL=7, S_TAG=8, S_READ=9, S_END=10,
+        S_COMPARE=11, S_UPDATE=12;
+    reg [3:0] state;
+    reg [4:0] cnt;
+    reg [2:0] operation;
+    reg [27:0] a;
+    reg [N-1:0] master;
+    reg first,recall;
+    reg [15:0] ppn;
+    wire [N-1:0] scope=first ? master : {N{1'b1}};
+    wire exclusive=operation==REFILL_X || operation==EXCLUSIVE;
+    reg [31:0] update_value;
+    wire update=state==S_UPDATE;
+    wire writing=state==S_DRAIN && cnt>=LINK+1;
+    wire l2_ready;
+    wire [31:0] rd;
+    wire [3:0] rword=state==S_FILL ? cnt[3:0] : a[5:2];
+    wire [3:0] wword=update ? a[5:2] : cnt[3:0]-4'd6;
+    mc_l2 #(.L(L)) cache(
+        .clk(clk),.reset(reset),.start(state==S_OPEN),
+        .modify(recall || operation==EXCLUSIVE),.overwrite(recall),
+        .addr({ppn,a[11:6]}),.ready(l2_ready),.initialized(initialized),
+        .ridx(rword),.rdata(rd),.wen(update || writing),.widx(wword),
+        .wdata(update ? update_value : result),
+        .dram_start(dram_start),.dram_store(dram_store),.dram_addr(dram_addr),
+        .dram_we(dram_we),.dram_widx(dram_widx),.dram_wdata(dram_wdata),
+        .dram_done(dram_done),.dram_ridx(dram_ridx),.dram_rdata(dram_rdata),.misses(misses));
+    always @* begin
+        idx={a[11:6],4'd0}; din={16'd0,a[27:12]}; cmd=IDLE; sel=0;
+        case(state)
+          S_PROBE: begin cmd=first ? EVICT : exclusive ? PROBE_X : PROBE_S; sel=scope; end
+          S_RESP: begin cmd=PROBE_RESULT; sel=scope; end
+          S_DRAIN: if(cnt<16) begin cmd=DRAIN; sel=scope; idx[3:0]=cnt[3:0]; end
+          S_FILL: if(cnt>=2) begin
+              cmd=operation==REFILL_I ? IWORD : DWORD;
+              sel=master; din=rd; idx[3:0]=cnt[3:0]-4'd2;
+          end
+          S_TAG: begin
+              sel=master; cmd=operation==REFILL_I ? ITAG : DTAG;
+              din[16]=exclusive;
+          end
+          default: ;
+        endcase
+    end
+    always @(posedge clk) begin
+        ready<=0;
+        if(reset) state<=S_IDLE;
+        else case(state)
+          S_IDLE: if(start) begin
+              master<=who; a<=addr; operation<=op; update_value<=wdata;
+              first<=op==REFILL_D || op==REFILL_X;
+              state<=op==UPDATE ? S_UPDATE : S_PROBE;
+          end
+          S_UPDATE: state<=S_END;
+          S_PROBE: state<=S_COMPARE;
+          S_COMPARE: state<=S_RESP;
+          S_RESP: begin cnt<=LINK-1; state<=S_WAIT; end
+          S_WAIT: begin
+              cnt<=cnt-1;
+              if(cnt==0) begin
+                  recall<=result[31];
+                  ppn<=result[31] ? result[15:0] : a[27:12];
+                  if(!result[31] && first) begin first<=0; state<=S_PROBE; end
+                  else state<=S_OPEN;
+              end
+          end
+          S_OPEN: state<=S_CHECK;
+          S_CHECK: if(l2_ready) begin
+              cnt<=0;
+              state<=recall ? S_DRAIN : (operation==LOAD || operation==EXCLUSIVE) ? S_READ : S_FILL;
+          end
+          S_DRAIN: begin
+              cnt<=cnt+1;
+              if(cnt==15+LINK+1) begin
+                  cnt<=0;
+                  if(first) begin first<=0; state<=S_PROBE; end
+                  else state<=(operation==LOAD || operation==EXCLUSIVE) ? S_READ : S_FILL;
+              end
+          end
+          S_READ: begin
+              cnt<=cnt+1;
+              if(cnt==2) begin rdata<=rd; state<=S_END; end
+          end
+          S_FILL: begin cnt<=cnt+1; if(cnt==17) state<=S_TAG; end
+          S_TAG: state<=S_END;
+          S_END: begin ready<=1; state<=S_IDLE; end
+          default: state<=S_IDLE;
+        endcase
+    end
+endmodule

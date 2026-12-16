@@ -1,0 +1,428 @@
+// RV32F/D. Shared multicycle datapath with a 106-bit exact product,
+// extended accumulator, gradual underflow and one rounding step for FMA.
+// No lookup tables, external libraries or software assist are used.
+module mc_unpack(
+    input wire [63:0] src, input wire dbl,
+    output wire [63:0] bits,
+    output wire sign,zero,inf,nan,snan,sub,
+    output wire [52:0] mant,
+    output wire signed [13:0] exp
+);
+    assign bits=src;
+    assign sign=dbl ? bits[63] : bits[31];
+    wire [10:0] e=dbl ? bits[62:52] : {3'b0,bits[30:23]};
+    wire [51:0] m=dbl ? bits[51:0] : {bits[22:0],29'b0};
+    wire special=dbl ? &e : &e[7:0];
+    assign zero=e==0 && m==0;
+    assign sub=e==0 && m!=0;
+    assign inf=special && m==0;
+    assign nan=special && m!=0;
+    assign snan=nan && !m[51];
+    assign exp=$signed({3'd0,e==0 ? 11'd1 : e}) - (dbl ? 14'sd1023 : 14'sd127);
+    assign mant={|e,m};
+endmodule
+
+// Four radix-2^14 partial-product rows. Register both the DSP inputs and
+// outputs, then accumulate along diagonals without intermediate rounding.
+module mc_product(input wire clk,input wire [52:0] a,b,output reg [105:0] p);
+    reg [55:0] x,y;
+    (* use_dsp="yes" *) reg [27:0] part [0:15];
+    reg [41:0] pair_sum [0:7];
+    reg [69:0] row_sum [0:3];
+    reg [83:0] half_sum [0:1];
+    always @(posedge clk) begin
+        x<={3'b0,a}; y<={3'b0,b};
+        p<={22'b0,half_sum[0]}+{half_sum[1][77:0],28'd0};
+    end
+    genvar i,j;
+    for(i=0;i<4;i=i+1) begin: row
+        for(j=0;j<4;j=j+1) begin: col
+            always @(posedge clk) part[i*4+j]<=x[i*14+:14]*y[j*14+:14];
+        end
+        always @(posedge clk) begin
+            pair_sum[2*i]<={14'b0,part[i*4]}+{part[i*4+1],14'b0};
+            pair_sum[2*i+1]<={14'b0,part[i*4+2]}+{part[i*4+3],14'b0};
+            row_sum[i]<={28'b0,pair_sum[i*2]}+{pair_sum[i*2+1],28'b0};
+        end
+    end
+    for(i=0;i<2;i=i+1) begin: combine
+        always @(posedge clk)
+            half_sum[i]<={14'b0,row_sum[2*i]}+{row_sum[2*i+1],14'b0};
+    end
+endmodule
+
+module mc_fpu(
+    input wire clk,reset,start,
+    input wire [31:0] ins,integer_in,
+    input wire [63:0] a,b,c,
+    input wire [2:0] frm,
+    output reg done,illegal,to_int,
+    output reg [63:0] value,
+    output reg [4:0] flags
+);
+    localparam IDLE=0,DECODE=1,NORMAL=2,MUL=3,ORDER=4,ALIGN=5,ADD=6,ABS=7,
+        NORM=8,SMALL=9,ROUND=10,PACK=11,DIV=12,SQRT=13,QUOT=14,
+        FINISH=15,INTPACK=16,ADD_HI=17,COMPARE=18,ABS_HI=19,WRITE_SUM=20,
+        ORDER_MOVE=21,ALIGN_COUNT=22,DENORM=23,ROUND_ADD=24;
+    localparam FADD=0,FSUB=1,FMUL=2,FDIV=3,SIGN=4,MINMAX=5,CONVERT=8,
+        ROOT=11,CMP=20,TOINT=24,FROMINT=26,MOVEX=28,MOVEF=30;
+    localparam [63:0] QNAN_S=64'hffffffff7fc00000,QNAN_D=64'h7ff8000000000000;
+    // Local launch stage. Validate NaN boxing before the exponent adder
+    // and sample dynamic rounding before leaving the selected hart.
+    reg [63:0] a_fmt,b_fmt,c_fmt;
+    reg [31:0] op_ins,op_int;
+    reg [2:0] mode;
+    reg unpacking,fused;
+    wire a_double=ins[25] ^ (ins[6:0]==7'h53 && ins[31:27]==CONVERT);
+    always @(posedge clk) begin
+        unpacking<=!reset && start;
+        if(start) begin
+            op_ins<=ins; op_int<=integer_in;
+            fused<=ins[6:0]!=7'h53;
+            mode<=ins[14:12]==7 ? frm : ins[14:12];
+            a_fmt<=a_double || &a[63:32] ? a : QNAN_S;
+            b_fmt<=ins[25] || &b[63:32] ? b : QNAN_S;
+            c_fmt<=ins[25] || &c[63:32] ? c : QNAN_S;
+        end
+    end
+    wire [4:0] fn=op_ins[31:27];
+    wire dbl=op_ins[25],in_d=!fused && fn==CONVERT ? !dbl : dbl;
+    wire [2:0] f3=op_ins[14:12];
+
+    reg cvt_int;
+    always @(posedge clk) cvt_int<=!fused && fn==TOINT;
+    wire uns=op_ins[20];
+    wire [63:0] av0,bv0,cv;
+    wire sa0,sb0,sc0,za0,zb0,zc0,ia0,ib0,ic0,na0,nb0,nc0,sna0,snb0,snc0,suba0;
+    wire signed [13:0] ea0,eb0,ec0;
+    wire [52:0] ma0,mb0,mc0;
+    mc_unpack ua(a_fmt,in_d,av0,sa0,za0,ia0,na0,sna0,suba0,ma0,ea0);
+    mc_unpack ub(b_fmt,dbl,bv0,sb0,zb0,ib0,nb0,snb0,,mb0,eb0);
+    mc_unpack uc(c_fmt,dbl,cv,sc0,zc0,ic0,nc0,snc0,,mc0,ec0);
+    reg [63:0] av,bv;
+    reg sa,sb,sc,za,zb,zc,ia,ib,ic,na,nb,nc,sna,snb,snc,suba;
+    reg signed [13:0] ea,eb,ec;
+    reg [52:0] ma,mb,mc;
+    reg launched;
+    always @(posedge clk) begin
+        launched<=!reset && unpacking;
+        av<=av0; bv<=bv0;
+        {sa,sb,sc,za,zb,zc,ia,ib,ic,na,nb,nc,sna,snb,snc,suba}<=
+            {sa0,sb0,sc0,za0,zb0,zc0,ia0,ib0,ic0,na0,nb0,nc0,sna0,snb0,snc0,suba0};
+        ea<=ea0; eb<=eb0; ec<=ec0;
+        ma<=ma0; mb<=mb0; mc<=mc0;
+    end
+    wire [63:0] qnan=dbl ? QNAN_D : QNAN_S;
+    wire [9:0] cls={na && !sna,sna,ia && !sa,!sa && !(ia||na||suba||za),
+        suba && !sa,za && !sa,za && sa,suba && sa,sa && !(ia||na||suba||za),ia && sa};
+    wire prod_sign=sa^sb^(fused && op_ins[3]);
+    wire term_sign=fused ? sc^op_ins[2] : sb^(fn==FSUB);
+    wire bad_prod=(ia && zb) || (ib && za);
+    wire [62:0] mag_a=dbl ? av[62:0] : {32'b0,av[30:0]};
+    wire [62:0] mag_b=dbl ? bv[62:0] : {32'b0,bv[30:0]};
+    reg less,equal;
+    (* fsm_encoding="one_hot" *) reg [4:0] state;
+    reg [6:0] count;
+    reg [52:0] x,y,z;
+    reg signed [13:0] ex,ey,ez,e,f;
+    reg sx,sy;
+    reg [109:0] acc,other;
+    reg [109:0] sum;
+    reg carry_low,cancelled;
+    wire [105:0] product;
+    mc_product mult(.clk(clk),.a(x),.b(y),.p(product));
+    wire signed [13:0] emin=dbl ? -14'sd1022 : -14'sd126;
+    wire signed [13:0] emax=dbl ? 14'sd1023 : 14'sd127;
+    reg signed [13:0] target;
+    always @(posedge clk) target<=cvt_int ? 14'sd52 : emin;
+    wire [13:0] gap=e-f;
+    wire [13:0] den_gap=target-e;
+    reg [6:0] amount;
+    reg zero_a,zero_b,swap_ab;
+    wire negative_int=!uns && op_int[31];
+    reg [31:0] abs_int;
+    always @(posedge clk) abs_int<=negative_int ? -op_int : op_int;
+    wire [31:0] saturation=sa && !na ? (uns ? 0 : 32'h80000000) :
+                                           (uns ? 32'hffffffff : 32'h7fffffff);
+    function automatic [63:0] infinity(input s);
+        infinity=dbl ? {s,11'h7ff,52'b0} : {32'hffffffff,s,8'hff,23'b0};
+    endfunction
+    function automatic [63:0] max_finite(input s);
+        max_finite=dbl ? {s,11'h7fe,52'hfffffffffffff} : {32'hffffffff,s,8'hfe,23'h7fffff};
+    endfunction
+    function automatic [63:0] zero(input s);
+        zero=dbl ? {s,63'b0} : {32'hffffffff,s,31'b0};
+    endfunction
+    function automatic [109:0] shr1(input [109:0] d);
+        shr1={1'b0,d[109:2],|d[1:0]};
+    endfunction
+    function automatic [109:0] shr8(input [109:0] d);
+        shr8={8'b0,d[109:9],|d[8:0]};
+    endfunction
+    // The leading bit of a normalized accumulator is bit 107.
+    wire keep53=dbl || cvt_int;
+    wire [52:0] retained=keep53 ? acc[107:55] : {29'b0,acc[107:84]};
+    wire guard_bit=keep53 ? acc[54] : acc[83];
+    wire sticky=keep53 ? |acc[53:0] : |acc[82:0];
+    wire lost=guard_bit || sticky;
+    reg increment;
+    always @* case(mode)
+        0: increment=guard_bit && (sticky || retained[0]);
+        2: increment=sx && lost;
+        3: increment=!sx && lost;
+        4: increment=guard_bit;
+        default: increment=0;
+    endcase
+    reg [53:0] rounded;
+    reg [52:0] unrounded;
+    reg round_up;
+    reg nx,tiny;
+    wire carry=dbl ? rounded[53] : rounded[24];
+    wire normal_out=carry || (dbl ? rounded[52] : rounded[23]);
+    wire [10:0] biased=e[10:0] + (dbl ? 11'd1023 : 11'd127) + {10'b0,carry};
+    wire [10:0] exponent=normal_out ? biased : 11'b0;
+    wire to_inf=mode==0 || mode==4 || (mode==2 && sx) || (mode==3 && !sx);
+    wire int_bad=(|rounded[53:32]) || (uns ? (sx && |rounded) :
+                    (rounded[31] && (!sx || |rounded[30:0])));
+    // Binary digit recurrence. Generate three extra bits plus a sticky
+    // remainder, enough for a quotient in [0.5,2) in either format.
+    reg [57:0] rem;
+    reg [55:0] root;
+    reg [111:0] rad;
+    wire [58:0] dsub={1'b0,rem}-{6'b0,y};
+    wire [57:0] bring={rem[55:0],rad[111:110]};
+    wire [58:0] ssub={1'b0,bring}-{1'b0,root,2'b01};
+    wire injected=f3==0 ? sb : f3==1 ? !sb : sa^sb;
+    wire use_round=fused || fn<=FDIV || fn==CONVERT || fn==ROOT || fn==TOINT || fn==FROMINT;
+    // Validate the encoding during unpack instead of driving every
+    // special-case result mux from a late rounding-mode decoder.
+    reg bad_op;
+    always @(posedge clk) bad_op<=op_ins[26] || (use_round && mode>4);
+    wire choose_a=nb || (!na && ((less || (za && zb && sa)) ^ f3[0]));
+    task automatic finish(input [63:0] v,input [4:0] fl);
+        begin value<=v; flags<=fl; state<=FINISH; end
+    endtask
+    task automatic reject;
+        begin illegal<=1; state<=FINISH; end
+    endtask
+    always @(posedge clk) begin
+        done<=0;
+        if(reset) state<=IDLE;
+        else case(state)
+          IDLE: if(launched) begin
+              x<=ma; y<=mb; z<=mc; ex<=ea; ey<=eb; ez<=ec;
+              sx<=sa; sy<=term_sign; to_int<=0; flags<=0; illegal<=0;
+              less<=sa!=sb ? sa && !(za && zb) : sa ? mag_a>mag_b : mag_a<mag_b;
+              equal<=av==bv || (za && zb);
+              state<=DECODE;
+          end
+          DECODE: begin
+              if(bad_op) reject();
+              else if(fused || fn==FMUL) begin
+                  if(bad_prod || na || nb || (fused && nc))
+                      finish(qnan,{bad_prod || sna || snb || (fused && snc),4'b0});
+                  else if(fused && (ia || ib) && ic && prod_sign!=term_sign) finish(qnan,16);
+                  else if(ia || ib) finish(infinity(prod_sign),0);
+                  else if(fused && ic) finish(infinity(term_sign),0);
+                  else if(!fused && (za || zb)) finish(zero(prod_sign),0);
+                  else begin sx<=prod_sign; state<=NORMAL; end
+              end else case(fn)
+                FADD,FSUB: begin
+                    if(na || nb) finish(qnan,{sna || snb,4'b0});
+                    else if(ia && ib && sa!=term_sign) finish(qnan,16);
+                    else if(ia || ib) finish(infinity(ia ? sa : term_sign),0);
+                    else state<=NORMAL;
+                end
+                FDIV: begin
+                    if(na || nb) finish(qnan,{sna || snb,4'b0});
+                    else if((za && zb) || (ia && ib)) finish(qnan,16);
+                    else if(ia) finish(infinity(sa^sb),0);
+                    else if(zb) finish(infinity(sa^sb),8);
+                    else if(za || ib) finish(zero(sa^sb),0);
+                    else begin sx<=sa^sb; state<=NORMAL; end
+                end
+                ROOT: begin
+                    if(op_ins[24:20]!=0) reject();
+                    else if(na) finish(qnan,{sna,4'b0});
+                    else if(sa && !za) finish(qnan,16);
+                    else if(ia || za) finish(av,0);
+                    else state<=NORMAL;
+                end
+                SIGN: if(f3>2) reject();
+                      else finish(dbl ? {injected,av[62:0]} : {32'hffffffff,injected,av[30:0]},0);
+                MINMAX,CMP: state<=COMPARE;
+                MOVEF: if(dbl || op_ins[24:20]!=0 || f3!=0) reject();
+                       else finish({32'hffffffff,op_int},0);
+                MOVEX: begin
+                    to_int<=1;
+                    if(op_ins[24:20]!=0) reject();
+                    else if(f3==1) finish({54'b0,cls},0);
+                    else if(!dbl && f3==0) finish({32'b0,a[31:0]},0);
+                    else reject();
+                end
+                CONVERT: begin
+                    if(op_ins[24:20]!={4'd0,!dbl}) reject();
+                    else if(na) finish(qnan,{sna,4'b0});
+                    else if(ia) finish(infinity(sa),0);
+                    else if(za) finish(zero(sa),0);
+                    else begin e<=ea; acc<={2'b0,ma,55'b0}; state<=NORM; end
+                end
+                FROMINT: begin
+                    if(op_ins[24:21]!=0) reject();
+                    else if(op_int==0) finish(zero(0),0);
+                    else begin
+                        sx<=negative_int; acc<={23'b0,abs_int,55'b0}; e<=52; state<=NORM;
+                    end
+                end
+                TOINT: begin
+                    to_int<=1;
+                    if(op_ins[24:21]!=0) reject();
+                    else if(na || ia || ea>31) finish({32'b0,saturation},16);
+                    else if(za) finish(0,0);
+                    else begin acc<={2'b0,ma,55'b0}; e<=ea; state<=SMALL; end
+                end
+                default: reject();
+              endcase
+          end
+          COMPARE: begin
+              if(fn==CMP) begin
+                  to_int<=1;
+                  if(f3>2) reject();
+                  else finish({63'b0,!na && !nb && (f3==2 ? equal : f3==1 ? less : less || equal)},
+                              {sna || snb || (f3!=2 && (na || nb)),4'b0});
+              end else if(f3>1) reject();
+              else finish(na && nb ? qnan : choose_a ? av : bv,{sna || snb,4'b0});
+          end
+          NORMAL: begin
+              if(!x[52] && !za) begin x<=x<<1; ex<=ex-1; end
+              if(!y[52] && !zb) begin y<=y<<1; ey<=ey-1; end
+              if(!z[52] && !zc) begin z<=z<<1; ez<=ez-1; end
+              if((x[52] || za) && (y[52] || zb || (!fused && fn==ROOT)) && (z[52] || zc || !fused)) begin
+                  if(fused || fn==FMUL) begin count<=6; state<=MUL; end
+                  else if(fn==FDIV) begin
+                      rem<={5'd0,x}; root<=0; count<=56; e<=ex-ey; state<=DIV;
+                  end else if(fn==ROOT) begin
+                      rad<=ex[0] ? {x,59'd0} : {1'b0,x,58'd0};
+                      rem<=0; root<=0; count<=56; e<=ex>>>1; state<=SQRT;
+                  end else begin
+                      e<=ex; f<=ey; acc<={2'b0,x,55'b0}; other<={2'b0,y,55'b0};
+                      state<=ORDER;
+                  end
+              end
+          end
+          MUL: begin
+              count<=count-1;
+              if(count==0) begin
+                  e<=ex+ey+{13'b0,product[105]};
+                  acc<=product[105] ? {2'b0,product,2'b0} : {1'b0,product,3'b0};
+                  other<={2'b0,z,55'b0}; f<=ez; state<=fused ? ORDER : NORM;
+              end
+          end
+          ORDER: begin
+              zero_a<=acc==0; zero_b<=other==0; swap_ab<=e<f;
+              state<=ORDER_MOVE;
+          end
+          ORDER_MOVE: begin
+              if(zero_a && zero_b) finish(zero(sx==sy ? sx : mode==2),0);
+              else if(zero_b) state<=NORM;
+              else if(zero_a) begin acc<=other; e<=f; sx<=sy; state<=NORM; end
+              else begin
+                  if(swap_ab) begin
+                      acc<=other; other<=acc; e<=f; f<=e; sx<=sy; sy<=sx;
+                  end
+                  state<=ALIGN_COUNT;
+              end
+          end
+          // Saturate the distance before it drives the wide shift muxes.
+          ALIGN_COUNT: begin amount<=gap>=110 ? 7'd110 : gap[6:0]; state<=ALIGN; end
+          ALIGN: begin
+              if(amount==0) state<=ADD;
+              else if(amount==110) begin other<=1; state<=ADD; end
+              else if(amount>=8) begin other<=shr8(other); amount<=amount-8; end
+              else begin other<=shr1(other); amount<=amount-1; end
+          end
+          ADD: begin
+              {carry_low,sum[54:0]}<={1'b0,acc[54:0]}+
+                  {1'b0,other[54:0]^{55{sx!=sy}}}+{55'b0,sx!=sy};
+              state<=ADD_HI;
+          end
+          ADD_HI: begin
+              sum[109:55]<=acc[109:55]+(other[109:55]^{55{sx!=sy}})+{54'b0,carry_low};
+              state<=ABS;
+          end
+          ABS: begin
+              // Register the full-width cancellation test before it drives
+              // the floating-point result mux and exception outputs.
+              cancelled<=sum==0;
+              if(sum[109]) begin
+                  sum[54:0]<=-sum[54:0]; carry_low<=sum[54:0]==0; sx<=!sx; state<=ABS_HI;
+              end else state<=WRITE_SUM;
+          end
+          ABS_HI: begin
+              sum[109:55]<=~sum[109:55]+{54'b0,carry_low};
+              state<=WRITE_SUM;
+          end
+          WRITE_SUM: begin
+              acc<=sum;
+              if(cancelled) finish(zero(mode==2),0);
+              else state<=NORM;
+          end
+          DIV: begin
+              rem<=dsub[58] ? rem<<1 : {dsub[56:0],1'b0};
+              root<={root[54:0],!dsub[58]};
+              count<=count-1; if(count==1) state<=QUOT;
+          end
+          SQRT: begin
+              rem<=ssub[58] ? bring : ssub[57:0];
+              rad<=rad<<2; root<={root[54:0],!ssub[58]};
+              count<=count-1; if(count==1) state<=QUOT;
+          end
+          QUOT: begin acc<={2'b0,root,51'b0,|rem}; state<=NORM; end
+          NORM: begin
+              if(acc[108]) begin acc<=shr1(acc); e<=e+1; end
+              else if(acc[107]) begin
+                  // IEEE after-rounding tininess is evaluated at full
+                  // precision with unbounded exponents, before denormalizing.
+                  tiny<=e<emin && !(e==emin-1 && increment &&
+                                        (dbl ? &retained : &retained[23:0]));
+                  state<=SMALL;
+              end
+              else if(acc[107:100]==0) begin acc<=acc<<8; e<=e-8; end
+              else begin acc<=acc<<1; e<=e-1; end
+          end
+          SMALL: begin
+              if(e>=target) state<=ROUND;
+              else begin
+                  amount<=den_gap>=110 ? 7'd110 : den_gap[6:0];
+                  e<=target; state<=DENORM;
+              end
+          end
+          DENORM: begin
+              if(amount==0) state<=ROUND;
+              else if(amount==110) begin acc<=1; state<=ROUND; end
+              else if(amount>=8) begin acc<=shr8(acc); amount<=amount-8; end
+              else begin acc<=shr1(acc); amount<=amount-1; end
+          end
+          ROUND: begin
+              unrounded<=retained; round_up<=increment; nx<=lost; state<=ROUND_ADD;
+          end
+          ROUND_ADD: begin
+              rounded<={1'b0,unrounded}+{53'b0,round_up};
+              state<=cvt_int ? INTPACK : PACK;
+          end
+          INTPACK: begin
+              if(int_bad) finish({32'b0,saturation},16);
+              else finish({32'b0,sx ? -rounded[31:0] : rounded[31:0]},{4'b0,nx});
+          end
+          PACK: begin
+              if(e>emax || (e==emax && carry))
+                  finish(to_inf ? infinity(sx) : max_finite(sx),5);
+              else finish(dbl ? {sx,exponent,rounded[51:0]} :
+                                {32'hffffffff,sx,exponent[7:0],rounded[22:0]},
+                          {3'b0,nx && tiny,nx});
+          end
+          FINISH: begin done<=1; state<=IDLE; end
+          default: state<=IDLE;
+        endcase
+    end
+endmodule

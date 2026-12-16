@@ -1,0 +1,21 @@
+MoreCore
+Copyright 2026 MoreCore contributors
+
+Original MoreCore software, RTL, verification code and documentation are
+licensed under the Apache License, Version 2.0. See LICENSE.
+
+Files with a different notice retain their own license.
+
+* sw/dhry/dhry.h, dhry_1.c and dhry_2.c are ports of Reinhold P. Weicker's
+  Dhrystone 2.1 from Linux 6.6.76. The original files offer GPL-2.0-only
+  OR BSD-2-Clause. The BSD terms are in sw/dhry/BSD-2-Clause. Changes
+  replace kernel-specific allocation, reporting and time measurement.
+* sw/hz25.patch modifies Linux kernel/Kconfig.hz and is provided under
+  GPL-2.0-only. See LICENSES/GPL-2.0-only.txt.
+* sw/isa/LICENSE.riscv-tests contains the upstream BSD notice for the
+  instruction tests fetched during a build.
+
+Linux, BusyBox, musl, riscv-tests and Berkeley SoftFloat are separate
+upstream projects. scripts/sources.tsv records the exact inputs. They
+keep their own licenses. The repository does not distribute their
+build products, Vivado IP, board vendor files or the toolchains.

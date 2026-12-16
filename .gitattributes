@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.bit binary
+*.bin binary
+*.dcp binary
+*.zip binary
+*.dtb binary
