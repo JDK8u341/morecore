@@ -6,7 +6,8 @@ module logic_tb;
     wire [31:0] y;
     wire lt;
     integer i;
-    mc_logic dut(clk,a,b,op,y,lt);
+    wire eq;
+    mc_logic dut(clk,a,b,op,y,lt,eq);
     always #3 clk=~clk;
     function automatic [31:0] choose_word(input [31:0] v);
         case(v[3:0])
@@ -26,6 +27,7 @@ module logic_tb;
             b=choose_word($urandom);
             op=i%8;
             @(posedge clk); #1;
+            if(op<4 && (eq!==(a==b))) $fatal(1,"equality");
             case(op)
                 4,5: if(y!==(a^b)) $fatal(1,"XOR");
                 6: if(y!==(a|b)) $fatal(1,"OR");

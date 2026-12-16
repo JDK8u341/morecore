@@ -59,17 +59,22 @@ module mc_core(
     reg [2:0] xlogic;
     wire writes=op==OP || op==IMM || op==LD || op==LUI || op==AUIPC || op==JAL || op==JALR;
     wire [4:0] dest=writes ? di[11:7] : 5'b0;
-    reg uses_a,uses_b;
-    wire dep_x=xd!=0 && ((uses_a && rs1==xd) || (uses_b && rs2==xd));
-    wire dep_m=md!=0 && ((uses_a && rs1==md) || (uses_b && rs2==md));
+    reg uses_a,uses_b,uses_mem;
+    reg xdelay,mdelay;
+    always @(posedge clk) begin
+        xdelay<=(op==LD || shift || mul) && |di[11:7];
+        mdelay<=xdelay;
+    end
+    wire dep_x=xdelay && ((uses_a && rs1==xd) || (uses_b && rs2==xd));
+    wire dep_m=mdelay && ((uses_a && rs1==md) || (uses_b && rs2==md));
     // A store does not change rs1. Two accesses sharing the base
     // and the two low displacement bits are guaranteed to use different
     // BRAM rows whenever any of displacement bits 6:2 differ.
     wire disjoint=xi[19:15]==rs1 && xi[8:7]==di[21:20] &&
                   {xi[26:25],xi[11:9]}!=di[26:22];
     // Avoid same-address block RAM read/write even with disjoint byte masks.
-    wire stall=dhit && dv && ((xv && ((dep_x && (xload || xmul)) || (xstore && op==LD && !disjoint))) ||
-                         (mv && dep_m && (mload || mmul)));
+    wire stall=dhit && dv && ((xv && (dep_x || (xstore && uses_mem && !disjoint))) ||
+                         (mv && dep_m));
     wire run=sel && cmd==RUN;
     wire flush=sel && cmd==FLUSH;
     wire ic_flush=flush || (sel && cmd==FENCEI);
@@ -96,6 +101,7 @@ module mc_core(
             // Predecode actual operands. Immediate bits in rs2's position
             // must not create load-use stalls on unrelated instructions.
             uses_a<=qi[6:0]!=LUI && qi[6:0]!=AUIPC && qi[6:0]!=JAL;
+            uses_mem<=qi[6:0]==LD;
             uses_b<=qi[6:0]==OP || qi[6:0]==ST || qi[6:0]==BR;
         end
         // Discard speculative instructions at a remote fence. Instructions
@@ -178,10 +184,10 @@ module mc_core(
     wire [31:0] rhs=xuseimm ? ximm : b;
     wire [31:0] sum=lhs + (rhs ^ {32{xsub}}) + {31'b0,xsub};
     wire [31:0] logic_value;
-    wire mlt;
+    wire mlt,meq;
     mc_logic logic_unit(.clk(clk),.a(a),.b(xcmpimm ? ximm : b),.op(xlogic),
-        .value(logic_value),.lt(mlt));
-    reg meq,mjump,mbranch;
+        .value(logic_value),.lt(mlt),.eq(meq));
+    reg mjump,mbranch;
     wire mcond=(mi[14] ? mlt : meq) ^ mi[12];
     wire mtaken=mjump || (mbranch && mcond);
     // Speculative, private 512-entry branch target buffer. A short tag
@@ -198,7 +204,12 @@ module mc_core(
     wire [4:0] ftag=fpc[15:11];
     wire [4:0] wtag=mpc[15:11];
     reg [1:0] qstate,dstate,xstate,mstate;
-    wire same=pvalid && pq[33:30]==ftag[3:0];
+    // Check the write index from the read edge against the current PC.
+    // Keep it aligned with the BRAM output even when decode stalls.
+    reg [8:0] write_index;
+    reg write_active;
+    wire collision=write_active && write_index==fpc[10:2];
+    wire same=pvalid && !collision && pq[32:30]==ftag[2:0];
     wire [1:0] toward=mstate==3 ? 2'd3 : mstate+1'b1;
     wire [1:0] away=mstate==0 ? 2'd0 : mstate-1'b1;
     wire [1:0] new_state=mjump ? 2'd3 : !mbranch ? 2'd0 : mtaken ? toward : away;
@@ -206,36 +217,59 @@ module mc_core(
         if(!stall) begin qstate<=same ? pq[35:34] : 2'd1; dstate<=qstate; end
         xstate<=dstate; mstate<=xstate;
     end
+    // Speculative return prediction. Update as early as Q to cover leaf
+    // functions returning just two instructions after a predicted call.
+    // A mistaken or stale guess is always checked against the full JALR in M.
+    wire return_jump=mjump && mi[6:0]==JALR && mi[31:15]==17'd1 && md==0;
+    wire call_q=qi[11:7]==1 && (qi[6:0]==JAL || qi[6:0]==JALR);
+    wire pop_q=qi==32'h00008067;
+    reg [3:0] ras_ptr;
+    (* ram_style="distributed" *) reg [10:0] ras[0:15];
+    integer ras_i;
+    initial for(ras_i=0;ras_i<16;ras_i=ras_i+1) ras[ras_i]=0;
+    always @(posedge clk) begin
+        if(reset) ras_ptr<=0;
+        else if(!stall && qv && qhit) begin
+            if(call_q) begin ras_ptr<=ras_ptr+1'b1; ras[ras_ptr+4'd1]<=qlink[10:0]; end
+            else if(pop_q) ras_ptr<=ras_ptr-1'b1;
+        end
+    end
+    wire [10:0] hint=ras[ras_ptr];
+    wire [29:0] guess={pq[29:11],pq[33] ? hint : pq[10:0]};
     wire train=mv && !mmiss && !mslow && (mbranch || mjump || mpred);
     wire predict=pq[35] && same;
+    wire [8:0] ahead=predict ? guess[8:0] : seq_pc[8:0];
     wire mredirect=!mmiss && ((mtaken!=mpred) || (mpred && ma[31:2]!=xpc[31:2]));
     wire [31:0] fallthrough={mlink,2'b0};
     integer bt;
     initial for(bt=0;bt<512;bt=bt+1) btb[bt]=0;
     always @(posedge clk) begin
-        if(train) btb[mpc[10:2]]<={new_state,wtag[3:0],ma[31:2]};
+        if(train) btb[mpc[10:2]]<={new_state,return_jump,wtag[2:0],ma[31:2]};
         if(!stall) begin
-            // Fetch the prediction one beat ahead so a taken prediction
-            // needs no bubble. Do not use the entry on a redirected fetch
-            // or a simultaneous write to the same BRAM address.
-            if(active) pq<=btb[seq_pc[8:0]];
-            pvalid<=active && !predict && !(train && mpc[10:2]==seq_pc[8:0]);
+            // Look up the predicted path one beat ahead, even for a
+            // control transfer immediately following another one. Reject
+            // a simultaneous update of the same BRAM address.
+            if(active) pq<=btb[ahead];
+            pvalid<=active;
+            write_index<=mpc[10:2]; write_active<=train;
             qpred<=predict;
             dpred<=qpred;
         end
-        if(reset || !active || issue_stop || (mredirect && mv) || run || div_ack)
+        // A precise stop clears active, so the next clock clears
+        // prediction validity before any restart can reach F.
+        if(reset || !active || (mredirect && mv))
             pvalid<=0;
         xpred<=dpred;
         mpred<=xpred;
 `ifndef SYNTHESIS
-        if(!stall) begin qtarget<=pq[29:0]; dtarget<=qtarget; end
+        if(!stall) begin qtarget<=guess; dtarget<=qtarget; end
         xtarget<=dtarget;
         mtarget<=xtarget;
         if(!reset && mv && mpred && xpc[31:2]!=mtarget) $fatal(1,"bad successor PC");
 `endif
     end
     always @(posedge clk) begin
-        meq<=a==b; mjump<=xjump; mbranch<=xbranch; mlate<=xlate;
+        mjump<=xjump; mbranch<=xbranch; mlate<=xlate;
     end
     // Share the local multiplier with shifts. For a right shift by k
     // the high 32 bits of a * 2^(32-k) give the result. For k=0 use
@@ -406,7 +440,7 @@ module mc_core(
             wd<=td;
             wr<=tload ? ldval : tmul ? (thi ? prod[63:32] : prod[31:0]) : tr;
             if(active && !stall) begin
-                fpc<=predict ? {pq[29:0],2'b0} : {seq_pc,2'b0};
+                fpc<=predict ? {guess,2'b0} : {seq_pc,2'b0};
                 qv<=active; dv<=qv;
             end
             xv<=dv && !stall;
@@ -416,6 +450,9 @@ module mc_core(
                 fpc<=mtaken ? {ma[31:1],1'b0} : fallthrough;
                 qv<=0; dv<=0; xv<=0; mv<=0;
             end
+            // A divide always takes the local assistance path. Keep
+            // unrelated load, snoop and translation checks off F's enable.
+            if(tv && tdiv && !tmiss && !irq) fpc<={tlink,2'b0};
             if(issue_stop) begin
                 active<=0; pending<=1;
                 qv<=0; dv<=0; xv<=0; mv<=0; tv<=0;
@@ -424,7 +461,7 @@ module mc_core(
                 else if(tdiv) begin
                     // Keep the fall-through PC parked in F during a divide.
                     // The divider only restarts issue after writing the GPR.
-                    div_req<=1; pending<=0; fpc<={tlink,2'b0};
+                    div_req<=1; pending<=0;
                 end
                 else if(tslow) kind<=ASSIST;
                 else if(tbadpc) kind<=BAD_PC;
@@ -464,6 +501,7 @@ module mc_core(
             $fatal(1,"overlapping tag commands");
         if(div_ack && (active || wv || !div_req || cmd!=IDLE))
             $fatal(1,"divider completion conflict");
+        if(tv && tdiv && !issue_stop) $fatal(1,"divide committed without assistance");
         if(div_ack && fpc!=req_pc+4) $fatal(1,"divider resume");
         if(qv && fpc!=(qpred ? {qtarget,2'b0} : qpc+4)) $fatal(1,"fetch invariant");
         if(mv && (mjump || mbranch) && !mmiss && {mlink,2'b0}!=mpc+4) $fatal(1,"link PC");
