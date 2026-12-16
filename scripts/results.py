@@ -49,6 +49,7 @@ def report(name):
         check(sha(pkg/"images"/f"fpboard-{n}-2000.bin") in fp,"FP vectors")
     rate=measure(v)
     clock=float(re.search(r"clock=([.0-9]+) MHz",v)[1])
+    check(clock>160 and abs(clock*1e6-info["timebase"])<0.001*info["timebase"],"measured clock")
     raw=list(bare(v,clock*1e6))
     check(len(raw)==1 and raw[0][:3]==(n,3000000,"PASS"),"bare-metal benchmark")
     default=info["default_tick"]

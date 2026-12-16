@@ -31,10 +31,17 @@ while True:
 packed = gzip.compress(raw,compresslevel=6,mtime=0)
 (images/"initramfs.cpio.gz").write_bytes(packed)
 assert len(packed) < 0x1000000
-hz = int(os.environ.get("CORE_HZ",166666667))
+defaults={}
+config=root/"BUILD.txt"
+if config.is_file():
+    for line in config.read_text().splitlines():
+        name, _, value=line.partition("=")
+        if name in ("N","CORE_HZ") and value.isdigit():
+            defaults[name]=int(value)
+hz = int(os.environ.get("CORE_HZ",defaults.get("CORE_HZ",166666667)))
 dcache = int(os.environ.get("DCACHE_SIZE",8192))
 icache = int(os.environ.get("ICACHE_SIZE",4096))
-for n in map(int,sys.argv[1:] or (1,2,20,21,22,23,24,25,26,27,28)):
+for n in map(int,sys.argv[1:] or (os.environ.get("N",defaults.get("N",26)),)):
     assert 1 <= n <= 32
     nodes = []
     for h in range(n):

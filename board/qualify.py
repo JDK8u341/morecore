@@ -72,7 +72,8 @@ def main():
     state=tool("status")
     require(int(re.search(r"online=([0-9a-f]+)",state)[1],16)==(1<<cores)-1,"online mask")
     mhz=float(re.search(r"clock=([0-9.]+) MHz",tool("clock"))[1])
-    require(mhz>160,"unexpected physical clock")
+    hz=json.loads(Path("implementation.json").read_text())["timebase"]
+    require(mhz>160 and abs(mhz*1e6-hz)<0.001*hz,"unexpected physical clock")
     check("uname -a; head -n 8 /proc/cpuinfo; cat /sys/devices/system/cpu/online",
           "rv32imafd","sv32",f"0-{cores-1}")
     check("fpcheck","FP PASS ilp32d")
@@ -80,7 +81,6 @@ def main():
     check("smpcheck 64 256",f"SMP PASS ready={2*cores} ")
     check("ip link set lo up && ping -c 2 127.0.0.1","2 packets received")
     if args.stress:
-        hz=json.loads(Path("implementation.json").read_text())["timebase"]
         check(f"clockcheck 30 {hz}",f"CLOCK PASS {cores} CPUs over 30 s",timeout=120)
         out,wall=check(f"fpbench {cores} 4096",f"FMA PASS {cores} CPUs loops=4096",timeout=200)
         ns=int(re.search(r"elapsed_ns=(\d+)",out)[1])

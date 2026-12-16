@@ -81,10 +81,24 @@ static int worker(struct shared *p,int me,int count,unsigned seconds,uint32_t hz
     arrive(&p->end,count);
     return 0;
 }
+// Device-tree cells are big endian, even for a little-endian RV32 guest.
+static uint32_t timebase(void){
+    unsigned char b[4];
+    FILE *f=fopen("/sys/firmware/devicetree/base/cpus/timebase-frequency","rb");
+    if(!f) return 0;
+    int ok=fread(b,1,sizeof b,f)==sizeof b;
+    fclose(f);
+    if(!ok) return 0;
+    return (uint32_t)b[0]<<24 | (uint32_t)b[1]<<16 | (uint32_t)b[2]<<8 | b[3];
+}
 int main(int argc,char **argv){
     int n=sysconf(_SC_NPROCESSORS_ONLN);
     unsigned seconds=argc>1 ? atoi(argv[1]) : 30;
-    uint32_t hz=argc>2 ? strtoul(argv[2],NULL,10) : 166666667;
+    uint32_t hz=timebase();
+    if(argc>2 && strtoul(argv[2],NULL,10)!=hz){
+        fprintf(stderr,"Expected %s Hz but device tree reports %" PRIu32 " Hz\n",argv[2],hz);
+        return 2;
+    }
     if(n<1 || n>MAX_HARTS || seconds<2 || seconds>300 || hz<1000000) return 2;
     struct shared *p=mmap(NULL,sizeof(*p),PROT_READ|PROT_WRITE,
                           MAP_SHARED|MAP_ANONYMOUS,-1,0);

@@ -42,6 +42,12 @@ def validate_tree(img,n,hz,suffix):
     dtb=img/f"mc{n}{suffix}.dtb"
     cpus=subprocess.check_output(["fdtget","-l",dtb,"/cpus"], text=True).split()
     require(set(cpus)=={f"cpu@{h:x}" for h in range(n)}, "hart IDs")
+    for cpu in cpus:
+        node="/cpus/"+cpu
+        require(fdt(dtb,"-t","u",node,"clock-frequency")==[str(hz)],cpu+" rate")
+        require(fdt(dtb,"-t","s",node,"riscv,isa")==["rv32imafd_zicsr_zifencei"],cpu+" ISA")
+        require(fdt(dtb,"-t","s",node,"mmu-type")==["riscv,sv32"],cpu+" MMU")
+        require(fdt(dtb,"-t","u",node,"reg")==[str(int(cpu[4:],16))],cpu+" hart ID")
     require(fdt(dtb,"-t","x","/memory@80000000","reg")==["80000000","10000000"],"DDR range")
     require(fdt(dtb,"-t","u","/cpus","timebase-frequency")==[str(hz)],"SBI timer rate")
     require(fdt(dtb,"-t","x","/chosen","linux,initrd-start")==["8e000000"],"ramdisk base")
@@ -79,14 +85,17 @@ def main():
     p.add_argument("--name",help="unique package directory, defaults to the implementation name")
     p.add_argument("--images",type=Path,default=root/"images")
     p.add_argument("--tick",type=int,choices=[25,100],default=25)
-    p.add_argument("--hz",type=int,default=166666667)
+    p.add_argument("--hz",type=int,help="check nominal CPU frequency, in Hz")
     args=p.parse_args()
     run=args.run
     name=args.name or run
     require(all(re.fullmatch(r"[A-Za-z0-9_-]+",s) for s in (name,run)),"invalid package name")
     report=implementation(root/"reports"/run)
     require(report["passed"],"failed implementation checks")
-    require(args.hz>=160000000 and abs(report["period_ns"]-1e9/args.hz)<0.001,"physical clock")
+    nominal=report.get("pll_hz",round(1e9/report["period_ns"]))
+    if args.hz is None:
+        args.hz=nominal
+    require(args.hz==nominal and args.hz>160000000,"physical clock")
     n=report["harts"]
     require(1<=n<=32,"unsupported hart count")
     validate(args.images,n,args.hz)
