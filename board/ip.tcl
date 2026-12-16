@@ -7,8 +7,6 @@ cd $root/build/vivado_n
 create_project mc ./mc -part xc7z020clg484-2 -force
 set_property target_language Verilog [current_project]
 set_param general.maxThreads 4
-create_ip -name clk_wiz -vendor xilinx.com -library ip -module_name clk_wiz_0
-set_property -dict [list CONFIG.PRIM_IN_FREQ 50.000 CONFIG.CLKOUT1_REQUESTED_OUT_FREQ 200.000 CONFIG.RESET_TYPE ACTIVE_LOW CONFIG.RESET_PORT resetn CONFIG.PRIM_SOURCE Single_ended_clock_capable_pin CONFIG.CLKOUT2_USED true CONFIG.CLKOUT2_REQUESTED_OUT_FREQ 166.667] [get_ips clk_wiz_0]
 create_ip -name mig_7series -vendor xilinx.com -library ip -module_name mig_7series_0
 # Keep pin assignments, DDR timings and geometry intact. Only change
 # the user port. One cache line needs at most four BL8 commands.

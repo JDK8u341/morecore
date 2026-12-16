@@ -2,7 +2,7 @@
 // the ordered controller. The high index bits partition its entries, giving
 // each hart 64 instruction, 32 read and 32 write translations. No entry is
 // reused for a more permissive access class than the page walk that filled it.
-module mc_tlb #(parameter N=26)(
+module mc_tlb #(parameter N=28)(
     input wire clk,reset,start,
     input wire [4:0] h,
     input wire [N-1:0] flush_mask,

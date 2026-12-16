@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import re
 import sys
+from clock_report import generators
 
 
 def implementation(folder):
@@ -25,7 +26,7 @@ def implementation(folder):
     h = read("hierarchy")
     n = len(re.findall(r"\.populated\.hart\s*\|\s*mc_core", h))
     clocks = read("clocks")
-    period = float(re.search(r"^clk_out2_clk_wiz_0\s+([.\d]+)", clocks, re.M)[1])
+    period, pll = generators(folder, clocks)
     cons = dict((a,int(b)) for a,b in re.findall(r"checking (\w+) \((\d+)\)",read("constraints")))
     routable, routed, errors = (int(re.search(r"# of "+field+r"\.+\s*:\s*(\d+)",read("route"))[1])
                                 for field in ("routable nets","fully routed nets","nets with routing errors"))
@@ -36,21 +37,21 @@ def implementation(folder):
         "device": bool(re.search(r"Device\s+: 7z020-clg484",t)) and "Speed File   : -2" in t,
         "complete": routable == routed and errors == 0 and n > 0 and "Design       : mc_top" in t,
         "setup_hold_width": min(values[0],values[4],values[8]) >= 0 and values[2]==values[6]==values[10]==0,
-        "clock": 0 < period <= 6.25,
+        "clock": 0 < period < 6.25,
         "constraints": all(cons.get(key)==0 for key in ("no_clock","constant_clock","loops","latch_loops",
             "unconstrained_internal_endpoints","multiple_clock","generated_clocks")),
         "bus_skew": "Slack (VIOLATED)" not in skew and "Slack (MET)" in skew,
         "drc": not re.search(r"\|\s*(?:Error|Critical Warning)\s*\|",drc,re.I),
         "cdc": not re.search(r"CDC-\d+\s+Critical",cdc,re.I)
     }
-    return dict(harts=n, period_ns=period, MHz=round(1000/period,4),
+    return dict(harts=n, period_ns=period, MHz=round(pll.get("pll_hz",1e9/period)/1e6,4),
                 WNS=values[0], WHS=values[4], WPWS=values[8],
                 LUT=int(used("Slice LUTs")), FF=int(used("Slice Registers")),
                 BRAM=used("Block RAM Tile"), DSP=int(used("DSPs")),
                 route_errors=errors, missing_output_delay=cons.get("no_output_delay"),
                 skew_pass=skew.count("Slack (MET)"),
                 cdc_warnings=len(re.findall(r"^\s*\d+\s+CDC-\d+\s+Warning",cdc,re.M)),
-                checks=tests, passed=all(tests.values()))
+                checks=tests, passed=all(tests.values()),**pll)
 
 
 if __name__ == "__main__":

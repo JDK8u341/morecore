@@ -4,10 +4,11 @@
 // arithmetic right shifts by 17. The final two product bits are unused.
 `ifdef SYNTHESIS
 module mc_mul_digit #(
-    parameter [2:0] Z=0, parameter integer MR=0,PR=0
+    parameter [2:0] Z=0, parameter integer MR=0,PR=0,XW=18
 )(
     input wire clk,enable,
-    input wire signed [17:0] x,y,
+    input wire signed [XW-1:0] x,
+    input wire signed [17:0] y,
     input wire [47:0] from_prev,
     output wire [47:0] result,to_next
 );
@@ -15,7 +16,7 @@ module mc_mul_digit #(
         .PREG(PR),.MREG(MR),.DREG(0),.ADREG(0),.USE_MULT("MULTIPLY"),
         .USE_DPORT("FALSE"),.INMODEREG(0),.ALUMODEREG(0),.OPMODEREG(0),
         .CARRYINREG(0),.CARRYINSELREG(0)) dsp(
-        .CLK(clk),.A({{12{x[17]}},x}),.B(y),.C(48'b0),.D(25'b0),
+        .CLK(clk),.A({{(30-XW){x[XW-1]}},x}),.B(y),.C(48'b0),.D(25'b0),
         .ALUMODE(4'd0),.OPMODE({Z,4'b0101}),.INMODE(5'd0),
         .P(result),.PCIN(from_prev),.PCOUT(to_next),
         .CEA1(1'b0),.CEA2(enable),.CEB1(1'b0),.CEB2(enable),.CEC(1'b0),

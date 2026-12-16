@@ -1,4 +1,4 @@
-# Shared reporting and bitstream release checks, 7-series MMCM.
+# Shared reporting and bitstream release checks.
 proc core_histogram {fname} {
     # Profile the actual synthesized primitives for a representative hart.
     # This is a tuning aid. Only report_utilization is used for final totals.
@@ -35,22 +35,15 @@ proc slacks {} {
     puts "MEASURED WNS=$wns WHS=$whs"
     return [list $wns $whs]
 }
-proc clock_divider {div} {
-    if {![string is integer -strict $div] || $div<6 || $div>20} {error "bad divisor"}
-    set mm [get_cells clocks/inst/mmcm_adv_inst]
-    set_property CLKOUT1_DIVIDE $div $mm
-    update_timing
-    set p [get_property PERIOD [get_clocks -of_objects [get_pins clocks/inst/mmcm_adv_inst/CLKOUT1]]]
-    set r [get_property PERIOD [get_clocks -of_objects [get_pins clocks/inst/mmcm_adv_inst/CLKOUT0]]]
-    puts "Actual MMCM CLKOUT1_DIVIDE=[get_property CLKOUT1_DIVIDE $mm] CPU_PERIOD=$p MIG_REFERENCE_PERIOD=$r"
-    if {abs($p-$div)>0.001 || abs($r-5)>0.001} {error "generated clock mismatch"}
-}
 proc reports_and_bit {root name} {
     set reports $root/reports/$name
     file mkdir $reports
     report_timing_summary -max_paths 12 -report_unconstrained -file $reports/timing.rpt
     pathlist $reports/paths.txt
     report_clocks -file $reports/clocks.rpt
+    set f [open $reports/pll.txt w]
+    puts $f [join [read_pll]]
+    close $f
     report_utilization -hierarchical -file $reports/hierarchy.rpt
     report_utilization -file $reports/utilization.rpt
     report_route_status -file $reports/route.rpt

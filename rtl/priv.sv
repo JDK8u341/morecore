@@ -1,6 +1,6 @@
 // Supervisor execution environment. Implements the guest-visible bank of
 // CSRs per hart and the SBI directly in hardware. No guest trap leaves PL.
-module mc_priv #(parameter N=26)(
+module mc_priv #(parameter N=28)(
     input wire clk,reset,
     input wire [4:0] h,peek_h,
     output wire peek_fp_on,

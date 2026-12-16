@@ -91,12 +91,18 @@ module mc_core(
         .set(cmd==ITAG),.write_index(req_pc[11:6]),
         .read_index(fpc[11:6]),.hit0(ival),.hit1());
     (* ram_style="distributed" *) reg [20:0] itag [0:63];
-    (* ram_style="block" *) reg [31:0] ic [0:1023];
+    // Use two of the four unused parity positions in the instruction
+    // RAM. Decode calls and returns once on fill, before the RAS uses
+    // them, without another lookup or a second copy of the instruction.
+    (* ram_style="block" *) reg [33:0] ic [0:1023];
+    reg call_q,pop_q;
+    wire push_in=din[11:7]==1 && (din[6:0]==JAL || din[6:0]==JALR);
+    wire pop_in=din==32'h00008067;
     always @(posedge clk) begin
         // Sv32 translation preserves the 4 KiB page offset. Reuse the
         // local PC for the set to avoid broadcasting a high-fanout decoder.
-        if(cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<=din;
-        if(active && !stall) qi<=ic[fpc[11:2]];
+        if(cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<={push_in,pop_in,din};
+        if(active && !stall) {call_q,pop_q,qi}<=ic[fpc[11:2]];
         if(cmd==ITAG) itag[req_pc[11:6]]<={priv,req_pc[31:12]};
         if(!stall) begin
             qhit<=ival && itag[fpc[11:6]]=={priv,fpc[31:12]};
@@ -125,9 +131,16 @@ module mc_core(
     // The local divider can complete via the normal externally written
     // GPR port. Read commands can use the return path at the same time.
     wire extwr=(cmd==WRREG) || div_ack;
-    wire [4:0] wridx=extwr ? (div_ack ? req_ins[11:7] : idx[4:0]) : wd;
+    // An external GPR write arrives while instruction issue is stopped.
+    // Inject the data in the fourth slot of the existing A operand mux.
+    // The ALU adds zero and the write then uses W and its bypass paths.
+    // Never set the normal valid bits or retire a synthetic instruction.
+    reg xext,mext,textwr;
     always @(posedge clk) begin
-        if((extwr || wv) && wridx!=0) rf[wridx]<=extwr ? din : wr;
+        xext<=!reset && extwr;
+        mext<=!reset && xext;
+        textwr<=!reset && mext;
+        if(wv && wd!=0) rf[wd]<=wr;
     end
     // Do the two RF accesses in D. Forward a simultaneous W write here
     // so that a dependent X instruction always observes the newer value.
@@ -135,8 +148,8 @@ module mc_core(
     // Form all non-register ALU operands in D. Address calculation
     // consumes a separate displacement, even for JALR and stores.
     wire link_b=op==JAL || op==JALR;
-    wire imm_b=op==IMM || op==AUIPC || op==LUI || link_b;
-    wire pc_a=op==AUIPC;
+    wire imm_b=!active || op==IMM || op==AUIPC || op==LUI || link_b;
+    wire pc_a=!active || op==AUIPC;
     // SLT and SLTU only forward one bit. If X is about to produce
     // that bit, synchronously clear the corresponding operand register
     // and select it for bits 31:1. This removes a 32-bit mask from the
@@ -148,14 +161,28 @@ module mc_core(
     reg [31:0] imm;
     wire [4:0] rfa=active ? rs1 : idx[4:0];
     wire [31:0] rfa_data=rf[rfa];
+    // Encode the B operand once for all 32 bits. Select the W bypass
+    // only when neither an immediate nor a sequential link is needed.
+    (* keep="yes" *) wire [1:0] ra_pick,rb_pick;
+    assign ra_pick={pc_a,pc_a ? !active : (wv && wd!=0 && wd==rs1)};
+    assign rb_pick={imm_b, imm_b ? link_b : (wv && wd!=0 && wd==rs2)};
     always @(posedge clk) begin
         less_a<=from_x_a && xslt;
         less_b<=from_x_b && xslt;
         if(from_x_a && xslt) ra<=0;
-        else ra<=pc_a ? dpc : (wv && wd!=0 && wd==rs1) ? wr : rfa_data;
-        if(from_x_b && xslt) rb<=0;
-        else rb<=link_b ? {dlink,2'b00} : imm_b ? imm :
-            (wv && wd!=0 && wd==rs2) ? wr : rf[rs2];
+        else case(ra_pick)
+          0: ra<=rfa_data;
+          1: ra<=wr;
+          2: ra<=dpc;
+          3: ra<=din;
+        endcase
+        if(!active || (from_x_b && xslt)) rb<=0;
+        else case(rb_pick)
+          0: rb<=rf[rs2];
+          1: rb<=wr;
+          2: rb<=imm;
+          3: rb<={dlink,2'b00};
+        endcase
     end
     // Resolve priority once in decode. Each X-stage bit now needs
     // four data inputs and two select bits, fitting one LUT6.
@@ -188,23 +215,23 @@ module mc_core(
         endcase
     end
     always @(posedge clk) begin
-        xi<=di; xpc<=dpc; xd<=dest; ximm<=imm;
+        xi<=di; xpc<=dpc; xd<=active ? dest : (div_ack ? req_ins[11:7] : idx[4:0]); ximm<=imm;
         xload<=op==LD; xstore<=op==ST; xmul<=mul || shift; xshift<=shift;
         xslt<=(op==OP || op==IMM) && fun[2:1]==1;
         xjump<=op==JAL || op==JALR; xbranch<=op==BR;
         xusepc<=op==JAL || op==BR;
         // Pass the dividend through the address adder unchanged. Both
         // integer arguments are captured after all forwarding, at commit.
-        xpass<=op==LUI || link_b;
+        xpass<=active && (op==LUI || link_b);
         xdiv<=divide; mdiv<=xdiv; tdiv<=mdiv;
-        xlogic<=op==BR ? {2'b01,fun[1]} :
+        xlogic<=!active ? 0 : op==BR ? {2'b01,fun[1]} :
             (op==OP && di[30] && fun==0) ? 3'b001 :
             op==OP || op==IMM ? fun : 0;
         xmiss<=!dhit || ic_flush; xslow<=!fast;
         fa<=pc_a ? 0 : from_x_a ? (xslt ? 0 : 1) : mv && md!=0 && am ? 2 :
-            tv && td!=0 && td==rs1 ? 3 : 0;
+            (tv || textwr) && td!=0 && td==rs1 ? 3 : 0;
         fb<=imm_b ? 0 : from_x_b ? (xslt ? 0 : 1) : mv && md!=0 && bm ? 2 :
-            tv && td!=0 && td==rs2 ? 3 : 0;
+            (tv || textwr) && td!=0 && td==rs2 ? 3 : 0;
         xlink<=dlink; mlink<=xlink;
         // Keep the previous store's link on the detection edge. Loads
         // never use their own link. DIV and stores always update it.
@@ -234,6 +261,11 @@ module mc_core(
     wire [4:0] ftag=fpc[15:11];
     wire [4:0] wtag=mpc[15:11];
     reg [1:0] qstate,dstate,xstate,mstate;
+    // A local two-level predictor fits in one 512 x 36 RAM. On a
+    // conditional branch retain the last direction and the counter
+    // for the opposite history in place of three implicit high bits.
+    // Keep the current prediction at a fixed position on the read port.
+    reg [2:0] qhistory,dhistory,xhistory,mhistory;
     reg qmatch,dmatch,xmatch,mmatch;
     // Check the write index from the read edge against the current PC.
     // Keep it aligned with the BRAM output even when decode stalls.
@@ -247,10 +279,18 @@ module mc_core(
     wire same=row_ok && tag_ok;
     wire [1:0] toward=mstate==3 ? 2'd3 : mstate+1'b1;
     wire [1:0] away=mstate==0 ? 2'd0 : mstate-1'b1;
-    wire [1:0] new_state=mjump ? 2'd3 : !mbranch ? 2'd0 : mtaken ? toward : away;
+    wire [1:0] trained=mtaken ? toward : away;
+    wire changed=mtaken!=mhistory[2];
+    wire [1:0] present=changed ? mhistory[1:0] : trained;
+    wire [1:0] alternate=changed ? trained : mhistory[1:0];
     always @(posedge clk) begin
         if(!stall) begin qstate<=same ? pq[35:34] : 2'd1; dstate<=qstate; end
         xstate<=dstate; mstate<=xstate;
+        if(!stall) begin
+            qhistory<=same && !pq[33] ? pq[29:27] : 3'b010;
+            dhistory<=qhistory;
+        end
+        xhistory<=dhistory; mhistory<=xhistory;
         if(!stall) begin qmatch<=same; dmatch<=qmatch; end
         xmatch<=dmatch; mmatch<=xmatch;
     end
@@ -258,8 +298,6 @@ module mc_core(
     // functions returning just two instructions after a predicted call.
     // A mistaken or stale guess is always checked against the full JALR in M.
     wire return_jump=mjump && mi[6:0]==JALR && mi[31:15]==17'd1 && md==0;
-    wire call_q=qi[11:7]==1 && (qi[6:0]==JAL || qi[6:0]==JALR);
-    wire pop_q=qi==32'h00008067;
     reg [3:0] ras_ptr;
     (* ram_style="distributed" *) reg [10:0] ras[0:15];
     integer ras_i;
@@ -272,24 +310,45 @@ module mc_core(
         end
     end
     wire [10:0] hint=ras[ras_ptr];
-    wire [29:0] guess={pq[29:11],pq[33] ? hint : pq[10:0]};
+    // Jumps and cross-region branches keep their full destination.
+    // Bit 34 identifies a return only for a full target (bit 33).
+    wire wide=mjump || (mbranch && mpc[31:29]!=ma[31:29]);
+    wire [1:0] new_state=wide ? {mtaken,return_jump} : mbranch ? present : 0;
+    wire [2:0] region=wide ? ma[31:29] : {mtaken,alternate};
+    wire [29:0] guess={pq[33] ? pq[29:27] : fpc[31:29],pq[26:11],
+                       pq[33] && pq[34] ? hint : pq[10:0]};
     // A first not-taken branch needs no target. Preserve an unrelated
     // taken entry until this branch is actually taken. Continue training
     // both directions on hits and cancel any false positive on a nonbranch.
     wire train=mv && !mmiss && !mslow && (mtaken || mpred || (mbranch && mmatch));
-    wire predict=pq[35] && same;
+    (* keep="yes" *) wire predict_enable;
+    assign predict_enable=row_ok && pq[35];
+    wire predict=predict_enable && tag_ok;
     // Separate the tag comparison, row validity and return override.
     // No direct feedback from the synchronous BTB should require a
     // long sequence of dependent selects before the next address.
     (* keep="yes" *) wire [8:0] predicted_row;
     assign predicted_row=guess[8:0];
-    wire [8:0] ahead=(row_ok && tag_ok && pq[35]) ? predicted_row : seq_pc[8:0];
+    wire [8:0] ahead=(predict_enable && tag_ok) ? predicted_row : seq_pc[8:0];
     wire mredirect=!mmiss && ((mtaken!=mpred) || (mpred && ma[31:2]!=xpc[31:2]));
     wire [31:0] fallthrough={mlink,2'b0};
+    // Form the alternate PC separately from the BTB feedback. The
+    // BRAM output only drives the final selection. RUN and a local
+    // restart have priority over any speculative branch in M.
+    wire restart=local_replay || (tv && tdiv && !tmiss && !irq);
+    wire fix_pc=run || restart || (mv && mredirect);
+    (* keep="yes" *) wire [31:0] corrected;
+    assign corrected=run ? din : restart ? {tlink,2'b0} :
+                     mtaken ? {ma[31:1],1'b0} : fallthrough;
+    always @(posedge clk) begin
+        if(reset) fpc<=0;
+        else if(fix_pc || (active && !stall))
+            fpc<=fix_pc ? corrected : predict ? {guess,2'b0} : {seq_pc,2'b0};
+    end
     integer bt;
     initial for(bt=0;bt<512;bt=bt+1) btb[bt]=0;
     always @(posedge clk) begin
-        if(train) btb[mpc[10:2]]<={new_state,return_jump,wtag[2:0],ma[31:2]};
+        if(train) btb[mpc[10:2]]<={new_state,wide,wtag[2:0],region,ma[28:2]};
         if(!stall) begin
             // Look up the predicted path one beat ahead, even for a
             // control transfer immediately following another one. Reject
@@ -314,7 +373,7 @@ module mc_core(
 `endif
     end
     always @(posedge clk) begin
-        mjump<=xjump; mbranch<=xbranch; mslt<=xslt;
+        mjump<=xjump; mbranch<=xbranch; mslt<=xslt && !xext;
     end
     // Share the local multiplier with shifts. For a right shift by k
     // the high 32 bits of a * 2^(32-k) give the result. For k=0 use
@@ -369,7 +428,11 @@ module mc_core(
     wire tv0,tv1;
     wire tm0=tv0 && te0[32:17]=={priv,ma[31:17]};
     wire tm1=tv1 && te1[32:17]=={priv,ma[31:17]};
-    reg [15:0] page;
+    // PAGE_COUNT is read after T. Carry both possible physical pages
+    // into T alongside the hit bit to keep the M lookup off this mux.
+    reg [15:0] pp0,pp1;
+    reg use_page1;
+    wire [15:0] page=use_page1 ? pp1 : pp0;
     reg mapped,map_way,req_way;
     wire install=cmd==MAP;
     mc_valid64 #(.DUAL(1)) tlb_valid(.clk(clk),
@@ -383,7 +446,7 @@ module mc_core(
         // A PTE dirty-bit upgrade must replace the old mapping in place.
         map_way<=tm1 || (!tm0 && tv0 && (!tv1 || tnext[tsno]));
         mapped<=(tm0 && (!mstore || te0[16])) || (tm1 && (!mstore || te1[16]));
-        page<=tm1 ? te1[15:0] : te0[15:0];
+        pp0<=te0[15:0]; pp1<=te1[15:0]; use_page1<=tm1;
         if(tv) begin
             req_pc<=tpc; req_ins<=ti; req_va<=ta; req_page<=page; req_way<=map_way;
             req_rhs<=ts;
@@ -466,11 +529,30 @@ module mc_core(
     assign q=data_way ? q1 : q0;
     wire [9:0] di_addr=drain ? idx : ma[11:2];
     wire [9:0] dw_addr=fill ? idx : ta[11:2];
-    wire [3:0] mask=ti[13] ? 4'b1111 : ti[12] ? (ta[1] ? 4'b1100 : 4'b0011) : 4'b0001 << ta[1:0];
+    // Decode byte lanes from M. A misaligned transfer selects zero
+    // lanes. The decision to commit a legal store stays in T.
+    reg [3:0] lanes;
+    always @(posedge clk) begin
+        case({mi[13:12],ma[1:0]})
+          4'b0000: lanes<=4'b0001;
+          4'b0001: lanes<=4'b0010;
+          4'b0010: lanes<=4'b0100;
+          4'b0011: lanes<=4'b1000;
+          4'b0100: lanes<=4'b0011;
+          4'b0110: lanes<=4'b1100;
+          4'b1000: lanes<=4'b1111;
+          default: lanes<=4'b0000;
+        endcase
+    end
     wire [31:0] dw_data=fill ? din : ti[13] ? ts : ti[12] ? {2{ts[15:0]}} : {4{ts[7:0]}};
-    wire [3:0] enables=(tv && tstore && !issue_stop) ? mask : 4'h0;
-    wire [3:0] we0=fill ? {4{!fill_way}} : (hit0 ? enables : 4'h0);
-    wire [3:0] we1=fill ? {4{fill_way}} : (hit1 ? enables : 4'h0);
+    // This path only needs the selected way. The load's snoop-port
+    // arbitration and the other way's tag cannot cancel a store hit.
+    (* keep="yes" *) wire commit_store;
+    assign commit_store=tv && tstore && !irq && !tmiss && !tslow && !tbadpc;
+    (* keep="yes" *) wire writable;
+    assign writable=commit_store && mapped && !flush && !conflict;
+    wire [3:0] we0=fill ? {4{!fill_way}} : (hit0 && writable ? lanes : 4'h0);
+    wire [3:0] we1=fill ? {4{fill_way}} : (hit1 && writable ? lanes : 4'h0);
     always @(posedge clk) begin
         stolen<=drain;
         // Disable both data read ports outside of loads and snoop drains.
@@ -491,17 +573,25 @@ module mc_core(
     // Late data only needs byte selection. Extension and the four-way
     // writeback source are decoded in M, independently of the BRAM.
     reg [1:0] wb_src;
-    reg lb,lh,lw,sign_load;
+    reg lb,lw,sign_load,sign_high;
     always @(posedge clk) begin
-        wb_src<={mmul,mmul ? mhi : mload};
+        wb_src<=mext ? 0 : {mmul,mmul ? mhi : mload};
         lb<=mi[13:12]==0;
-        lh<=mi[13:12]==1;
+        sign_high<=mi[12] || ma[0];
         lw<=mi[13];
         sign_load<=!mi[14];
     end
     wire [15:0] pair=ta[1] ? q[31:16] : q[15:0];
     wire [7:0] octet=ta[0] ? pair[15:8] : pair[7:0];
-    wire negative=sign_load && ((lh && pair[15]) || (lb && octet[7]));
+    // A halfword's sign is always the high byte of the selected pair.
+    // Read one sign per way in parallel with the ordinary data mux.
+    // This keeps the sign path independent from the low-byte shifter.
+    (* keep="yes" *) wire sign0,sign1;
+    assign sign0=ta[1] ? (sign_high ? q0[31] : q0[23]) :
+                         (sign_high ? q0[15] : q0[7]);
+    assign sign1=ta[1] ? (sign_high ? q1[31] : q1[23]) :
+                         (sign_high ? q1[15] : q1[7]);
+    wire negative=sign_load && (data_way ? sign1 : sign0);
     wire [31:0] ldval={lw ? q[31:16] : {16{negative}},
                        lb ? {8{negative}} : pair[15:8],octet};
     wire misaligned=(ti[13] && |ta[1:0]) || (ti[12] && ta[0]);
@@ -520,9 +610,8 @@ module mc_core(
         if(reset) begin
             pending<=0; active<=0; priv<=1; div_req<=0;
             qv<=0; dv<=0; xv<=0; mv<=0; tv<=0; wv<=0;
-            fpc<=0;
         end else begin
-            wv<=tv && !issue_stop;
+            wv<=textwr || (tv && !issue_stop);
             wd<=td;
             case(wb_src)
               0: wr<=tr;
@@ -531,17 +620,14 @@ module mc_core(
               3: wr<=prod[63:32];
             endcase
             if(active && !stall) begin
-                fpc<=predict ? {guess,2'b0} : {seq_pc,2'b0};
                 qv<=active; dv<=qv;
             end
             xv<=dv && !stall;
             mv<=xv;
             tv<=mv && !row_retry;
             if(mredirect && mv) begin
-                fpc<=mtaken ? {ma[31:1],1'b0} : fallthrough;
                 qv<=0; dv<=0; xv<=0; mv<=0;
             end
-            if(local_replay || (tv && tdiv && !tmiss && !irq)) fpc<={tlink,2'b0};
             if(local_replay) begin
                 qv<=0; dv<=0; xv<=0; mv<=0; tv<=0;
             end
@@ -567,7 +653,7 @@ module mc_core(
                 div_req<=0; active<=1;
             end
             if(run) begin
-                active<=1; pending<=0; fpc<=din; priv<=idx[0];
+                active<=1; pending<=0; priv<=idx[0];
                 qv<=0; dv<=0; xv<=0; mv<=0; tv<=0;
             end
         end
@@ -591,7 +677,36 @@ module mc_core(
         endcase
     end
 `ifndef SYNTHESIS
+    // Also check immediate divide consumers and consecutive ABI writes.
+    reg [147:0] supplied;
+    reg wext;
+    always @(posedge clk) begin
+        supplied<={supplied[110:0],div_ack ? req_ins[11:7] : idx[4:0],din};
+        wext<=!reset && textwr;
+        if(!reset) begin
+            if(extwr && (active || xv || mv || tv))
+                $fatal(1,"service write during issue");
+            if(xext && ({xd,a}!==supplied[36:0] || b!==0 || xv))
+                $fatal(1,"wrong service input");
+            if(mext && ({md,alu_result}!==supplied[73:37] || mv))
+                $fatal(1,"wrong service result");
+            if(textwr && ({td,tr}!==supplied[110:74] || tv || wb_src!==0))
+                $fatal(1,"wrong service bypass");
+            if(wext && (!wv || {wd,wr}!==supplied[147:111]))
+                $fatal(1,"wrong service write");
+            if(cmd==RDREG && (xext || mext || textwr || wext))
+                $fatal(1,"service read before writeback");
+        end
+    end
+    wire [3:0] mask=ti[13] ? 4'b1111 : ti[12] ? (ta[1] ? 4'b1100 : 4'b0011) : 4'b0001 << ta[1:0];
+    wire [3:0] expected_en=(tv && tstore && !issue_stop) ? mask : 4'h0;
     always @(posedge clk) if(!reset) begin
+        if(qv && qhit && (call_q!==(qi[11:7]==1 && (qi[6:0]==JAL || qi[6:0]==JALR)) ||
+                         pop_q!==(qi==32'h00008067)))
+            $fatal(1,"wrong RAS predecode");
+        if(!fill && (we0!==(hit0 ? expected_en : 4'd0) ||
+                               we1!==(hit1 ? expected_en : 4'd0)))
+            $fatal(1,"store lane mismatch");
         if(probe_valid && (probed || cmd==EVICT || cmd==DTAG))
             $fatal(1,"overlapping tag commands");
         if(div_ack && (active || wv || !div_req || !reply_slot(cmd)))

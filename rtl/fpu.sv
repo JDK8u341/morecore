@@ -22,32 +22,67 @@ module mc_unpack(
     assign mant={|e,m};
 endmodule
 
-// Four radix-2^14 partial-product rows. Register both the DSP inputs and
-// outputs, then accumulate along diagonals without intermediate rounding.
-module mc_product(input wire clk,input wire [52:0] a,b,output reg [105:0] p);
-    reg [55:0] x,y;
-    (* use_dsp="yes" *) reg [27:0] part [0:15];
-    reg [41:0] pair_sum [0:7];
-    reg [69:0] row_sum [0:3];
-    reg [83:0] half_sum [0:1];
+// One unsigned 18 x 53 product. Each radix-2^17 step emits the low
+// digit and adds the remaining upper part to the next partial product.
+// The largest sum fits in 35 bits, so PCIN sign extension is always zero.
+module mc_fp_row(
+    input wire clk,
+    input wire [17:0] a,
+    input wire [52:0] b,
+    output wire [70:0] product
+);
+`ifdef SYNTHESIS
+    wire [47:0] p0,p1,p2,p3,c0,c1,c2;
+    wire [18:0] x={1'b0,a};
+    mc_mul_digit #(.XW(19)) d0(clk,1'b1,x,{1'b0,b[16:0]},48'b0,p0,c0);
+    mc_mul_digit #(.XW(19),.Z(5),.PR(1))
+        d1(clk,1'b1,x,{1'b0,b[33:17]},c0,p1,c1);
+    mc_mul_digit #(.XW(19),.Z(5),.MR(1))
+        d2(clk,1'b1,x,{1'b0,b[50:34]},c1,p2,c2);
+    mc_mul_digit #(.XW(19),.Z(5),.MR(1),.PR(1))
+        d3(clk,1'b1,x,{16'b0,b[52:51]},c2,p3,);
+    reg [16:0] low;
+    reg [50:0] lower;
     always @(posedge clk) begin
-        x<={3'b0,a}; y<={3'b0,b};
-        p<={22'b0,half_sum[0]}+{half_sum[1][77:0],28'd0};
+        low<=p0[16:0];
+        lower<={p2[16:0],p1[16:0],low};
     end
-    genvar i,j;
-    for(i=0;i<4;i=i+1) begin: row
-        for(j=0;j<4;j=j+1) begin: col
-            always @(posedge clk) part[i*4+j]<=x[i*14+:14]*y[j*14+:14];
-        end
-        always @(posedge clk) begin
-            pair_sum[2*i]<={14'b0,part[i*4]}+{part[i*4+1],14'b0};
-            pair_sum[2*i+1]<={14'b0,part[i*4+2]}+{part[i*4+3],14'b0};
-            row_sum[i]<={28'b0,pair_sum[i*2]}+{pair_sum[i*2+1],28'b0};
-        end
+    assign product={p3[19:0],lower};
+`else
+    // Three stages, including the input and output registers.
+    reg [17:0] x;
+    reg [52:0] y;
+    reg [70:0] xy,q;
+    always @(posedge clk) begin
+        x<=a; y<=b;
+        xy<=x*y;
+        q<=xy;
     end
-    for(i=0;i<2;i=i+1) begin: combine
-        always @(posedge clk)
-            half_sum[i]<={14'b0,row_sum[2*i]}+{row_sum[2*i+1],14'b0};
+    assign product=q;
+`endif
+endmodule
+
+// Three rows preserve every bit of the 53 x 53 significand product.
+// Keep the six-cycle interface, including the two final carry segments.
+module mc_product(input wire clk,input wire [52:0] a,b,output reg [105:0] p);
+    wire [70:0] r0,r1,r2;
+    mc_fp_row row0(clk,a[17:0],b,r0);
+    mc_fp_row row1(clk,a[35:18],b,r1);
+    mc_fp_row row2(clk,{1'b0,a[52:36]},b,r2);
+    reg [88:0] lo;
+    reg [69:0] hi;
+    reg [35:0] low;
+    reg [34:0] mid,top_b;
+    reg [17:0] top_a;
+    reg carry;
+    always @(posedge clk) begin
+        lo<={18'b0,r0}+{r1,18'b0};
+        hi<=r2[69:0];
+        low<=lo[35:0];
+        {carry,mid}<={1'b0,lo[70:36]}+{1'b0,hi[34:0]};
+        top_a<=lo[88:71];
+        top_b<=hi[69:35];
+        p<={top_b+{17'd0,top_a}+{34'd0,carry},mid,low};
     end
 endmodule
 
@@ -131,8 +166,8 @@ module mc_fpu(
     reg [109:0] sum;
     reg carry_low,cancelled;
     wire [105:0] product;
-    // Start multiplying normal significands during another hart's
-    // RESUME. Only a launch exactly two cycles later may consume this
+    // Start multiplying normal significands at another hart's result
+    // or RESUME. Only a launch two cycles later may consume this
     // product. Decode still handles boxing, exceptions, zeros and
     // subnormal normalization before the product can affect the result.
     wire [52:0] ahead_a={1'b1,preview_dbl ? a[51:0] : {a[22:0],29'd0}};
@@ -478,8 +513,15 @@ module mc_fpu(
               state<=NORM;
           end
           NORM: begin
+              // Update the entire accumulator on every normalization
+              // cycle. A normal result has already been sampled above.
+              // For an underflow, begin the sticky shift here and reduce
+              // the remaining distance by advancing the exponent once.
+              if(acc[108] || acc[107]) acc<=shr1(acc);
+              else if(acc[106:100]==0) acc<=acc<<8;
+              else acc<=acc<<1;
               if(cancelled) finish(zero(mode==2),0);
-              else if(acc[108]) begin acc<=shr1(acc); e<=e+1; end
+              else if(acc[108]) e<=e+1;
               else if(acc[107]) begin
                   // IEEE after-rounding tininess is evaluated at full
                   // precision with unbounded exponents, before denormalizing.
@@ -487,10 +529,11 @@ module mc_fpu(
                                         (dbl ? &retained : &retained[23:0]));
                   // Normal results already have stable guard, round
                   // and sticky bits here. Recompute after denormalization.
-                  state<=e>=target ? ROUND_ADD : SMALL;
+                  if(e>=target) state<=ROUND_ADD;
+                  else begin e<=e+1; state<=SMALL; end
               end
-              else if(acc[107:100]==0) begin acc<=acc<<8; e<=e-8; end
-              else begin acc<=acc<<1; e<=e-1; end
+              else if(acc[106:100]==0) e<=e-8;
+              else e<=e-1;
           end
           SMALL: begin
               if(e>=target) state<=ROUND;

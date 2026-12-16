@@ -2,7 +2,7 @@
 
 ## 准备
 
-用 Git 检出项目或解压本地生成的 `src-*.zip`，在空目录复建。核数和频率见 `BUILD.txt`。设备为 XC7Z020CLG484-2。实测使用 Windows 上的 Vivado 2026.1 和 WSL 2 Ubuntu 22.04。Vivado 需安装 7 系列、Zynq-7000、MIG、Processing System 7 和 Clocking Wizard 支持。Windows 和 WSL 共用项目目录，工具路径可按本机调整。
+用 Git 检出项目或解压本地生成的 `src-*.zip`，在空目录复建。核数和频率见 `BUILD.txt`。设备为 XC7Z020CLG484-2。实测使用 Windows 上的 Vivado 2026.1 和 WSL 2 Ubuntu 22.04。Vivado 需安装 7 系列、Zynq-7000、MIG 和 Processing System 7 支持。Windows 和 WSL 共用项目目录，工具路径可按本机调整。
 
 WSL 的 `scripts/env.sh` 使用 `riscv64-unknown-linux-gnu-` 前缀。已测 Xuantie-900 Linux V3.0.2 GCC 14.1.1，放在 `/opt/toolchain/Xuantie-900-gcc-linux-*/bin`。RV32 的 libgcc 来自支持 rv32imfd/ilp32d 的 `riscv64-unknown-elf-gcc` 多库工具链。需准备 make、gcc、g++、binutils、bison、flex、bc、libssl-dev、libelf-dev、libncurses-dev、rsync、perl、python3、patch、curl、xz-utils、cpio、gzip、bzip2、device-tree-compiler、qemu-user、iverilog、verilator。实测 Verilator 4.038。编译器和 Vivado 本身不随项目打包。
 
@@ -30,6 +30,10 @@ N=$N bash scripts/boot_sim.sh
 
 完整启动仿真用 Verilator 运行 CPU、缓存和 Linux。外部内存采用按整行应答的同步模型。另用 Icarus Verilog 的 `bash scripts/bridge_test.sh` 检查 GP0 分页、异步时钟、MIG 用户口的命令与写数据独立背压、脏行逐字回写与读回、双核启动、读突发结束标志缺失时的错误报告。可在设置 `VIVADO_VERILOG` 后用 `SIM_DSP=1 bash scripts/bridge_test.sh` 覆盖 DSP48E1 原语。使用 `bash scripts/ui_proof.sh` 运行 Yosys 时序归纳证明。模型允许两个通道分别停顿，假定每个已接受的读命令按序返回一拍数据。另有读写均完成的覆盖测试。真实 MIG、布线和物理存储须在板上复测。
 
+`bash scripts/logic_test.sh` 验证 ALU、33 位整数乘法和 53 位浮点尾数乘法。指定 `VIVADO_VERILOG` 为 Vivado 的 `data/verilog/src` 目录后，同时测试 DSP48E1 原语与行为模型。`MUL_VECTORS` 与 `FP_PRODUCT_VECTORS` 分别设置随机输入数量。
+
+`bash scripts/valid_proof.sh` 用 Yosys 验证每核取指缓存及数据 TLB 的有效位。归纳证明假定复位从清空开始，清空期间不写新标记，允许随时重新清空。整机仿真同时检查写入时序与一个 64 位参考向量。独立的 `sim/valid_tb.sv` 对两种读口进行一百万组比较。
+
 运行 `source scripts/env.sh` 后，可用 `"$B/bin/mc-gcc" -O2 hello.c -o hello` 交叉编译独立程序。工具会选择 RV32IMAFD、ilp32d 和静态 musl。用 `qemu-riscv32 ./hello` 做基本软件检查，再通过 Notebook 的 `mc.put()` 传入 PL 内存，例如 `mc.put(open('hello','rb').read(), 'hello')` 和 `print(mc.run('chmod 755 /tmp/hello && /tmp/hello'))`。上传时，ARM 先等待 PL 终端关闭回显，再流式发送 Base64 数据。可压缩的文件会自动使用 gzip。PL 核对解压后内容的 SHA-256，再通过硬链接创建目标文件，已有文件不会被替换。该路径适合小程序。传入较大程序可在 `scripts/images.py` 的文件列表中添加文件，再重建 initramfs 和 DTB。
 
 ## 生成硬件
@@ -55,8 +59,12 @@ vivado -mode batch -source board/build.tcl -tclargs $harts rebuilt
 
 `build.tcl` 在 `build/运行名/source` 冻结该次综合的 RTL、Tcl、约束和 MIG 配置。顶层包括 PS、GP0、时钟、MIG 和全部处理器。布线完成后生成 `reports/运行名`，建立或保持时间为负时不生成交付位流。在 WSL 中复核并打包。
 
+每次重新布线可能得到不同的最高通过频率。`pll_sweep.txt` 包含实际测试过的参数和余量，`pll.txt` 的前四项为最终倍频、输入分频、输出分频和 CPU 时基（Hz）。以下命令按该次实现重新生成 DTB。检查脚本同时核对 DDR 内部 800 MHz 参考、400 MHz 存储时钟和 100 MHz 用户接口。
+
 ```bash
 python3 scripts/implementation.py reports/rebuilt
+export CORE_HZ=$(awk '{print $4}' reports/rebuilt/pll.txt)
+python3 scripts/images.py "$N"
 python3 scripts/package.py rebuilt --name retest --tick 25 --hz "$CORE_HZ"
 bash release/retest/run.sh verify
 ```

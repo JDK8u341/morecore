@@ -1,8 +1,9 @@
-# vivado -mode batch -source board/resume.tcl -tclargs first synth debug14 10
-# Set a different physical MMCM divisor for diagnostic bitstreams only.
+# Restart from a named build checkpoint with the same physical clocks.
+# vivado -mode batch -source board/resume.tcl -tclargs start placed reroute
 set root [file normalize [file join [file dirname [info script]] ..]]
 source $root/board/timing.tcl
-lassign $argv src step name div
+source $root/board/rates.tcl
+lassign $argv src step name
 foreach arg [list $src $step $name] {
     if {![regexp {^[a-zA-Z0-9_]+$} $arg]} {error "invalid argument"}
 }
@@ -12,7 +13,7 @@ file mkdir $out $reports $root/images
 cd $out
 set_param general.maxThreads 4
 open_checkpoint $root/build/$src/$step.dcp
-if {$div ne ""} {clock_divider $div}
+read_pll
 if {$step eq "synth"} {
     opt_design
     place_design
@@ -26,5 +27,6 @@ if {$step in {synth placed}} {
 }
 lassign [slacks] wns whs
 if {$wns<0 || $whs<0} {phys_opt_design -directive Explore}
+select_rate $reports
 write_checkpoint -force final.dcp
 reports_and_bit $root $name

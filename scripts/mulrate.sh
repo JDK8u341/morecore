@@ -2,7 +2,7 @@
 # Bare-metal multiplication throughput and result validation. Not DMIPS.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
-N=${N:-26}
+N=${N:-28}
 loops=${MUL_LOOPS:-2048000}
 [[ $N =~ ^[0-9]+$ && $N -ge 1 && $N -le 32 ]]
 [[ $loops =~ ^[0-9]+$ && $loops -ge 1 && $loops -le 10000000 ]]

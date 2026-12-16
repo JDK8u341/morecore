@@ -1,6 +1,6 @@
 # Vivado batch implementation. Run ip.tcl once to produce the reusable IP.
 set root [file normalize [file join [file dirname [info script]] ..]]
-set n 26
+set n 28
 if {[llength $argv]>0} {set n [lindex $argv 0]}
 if {$n<1 || $n>32} {error "bad hart count"}
 set name mc$n
@@ -21,7 +21,7 @@ set design $out/source
 set_param general.maxThreads 6
 create_project -in_memory -part xc7z020clg484-2
 set_property XPM_LIBRARIES {XPM_CDC XPM_FIFO XPM_MEMORY} [current_project]
-foreach ip {rv_ps clk_wiz_0 mig_7series_0} {
+foreach ip {rv_ps mig_7series_0} {
     read_ip $root/build/vivado_n/mc/mc.srcs/sources_1/ip/$ip/$ip.xci
 }
 read_verilog -sv [glob $design/rtl/*.sv]
@@ -50,6 +50,8 @@ lassign [slacks] wns whs
 if {$wns<0 || $whs<0} {
     phys_opt_design -directive AggressiveExplore
 }
+source $design/board/rates.tcl
+select_rate $reports
 write_checkpoint -force final.dcp
 core_histogram $reports/core_routed_cells.txt
 reports_and_bit $root $name

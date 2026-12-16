@@ -4,7 +4,7 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$MC"
-N=${N:-26}
+N=${N:-28}
 rounds=${FP_BOARD_ROUNDS:-200}
 [[ $N =~ ^[0-9]+$ && $N -ge 1 && $N -le 32 ]]
 [[ $rounds =~ ^[0-9]+$ && $rounds -ge 1 && $rounds -le 20000 ]]

@@ -1,7 +1,7 @@
 // Ordered service engine for precise exceptions, page walks, cache misses
 // and shared execution units. Independent integer pipelines never use this
 // path for an ordinary arithmetic, branch, or cache-hit load/store.
-module mc_hub #(parameter N=26)(
+module mc_hub #(parameter N=28)(
     input wire clk,reset,init_done,
     input wire [31:0] entry,
     input wire [N-1:0] pending,
@@ -132,7 +132,9 @@ module mc_hub #(parameter N=26)(
     wire [4:0] peek_fn=peek_ins[31:27];
     wire peek_math=(peek_op[6:4]==3'b100 && peek_op[1:0]==3) ||
                     (peek_op==7'h53 && peek_fn!=26 && peek_fn!=30);
-    wire [4:0] fi=cnt==7 ? ins[19:15] : cnt==8 ? ins[24:20] : ins[31:27];
+    // Launch the first synchronous FPR read directly from the incoming
+    // instruction. Its two multiplicands are available in GET cycle 9.
+    wire [4:0] fi=cnt==6 ? result[19:15] : cnt==7 ? ins[24:20] : ins[31:27];
     wire [4:0] pi=step==6 ? peek_ins[19:15] : step==7 ? peek_ins[24:20] : peek_ins[31:27];
     wire [9:0] fp_read=state==FP_WAIT ? {peek_h,pi} : {h,fi};
     always @(posedge clk) begin
@@ -153,10 +155,22 @@ module mc_hub #(parameter N=26)(
     wire fp_done,fp_illegal,fp_int;
     wire [63:0] fp_result;
     wire [4:0] fp_flags;
-    // RESUME precedes PICK and FP_EXEC. If the next winner changes,
-    // GET intervenes and the product expires before it can be consumed.
+    // The result write uses the old owner at the RESUME edge. If the
+    // following floating request is already buffered, that same edge
+    // can also grant the next hart. Keep the normal arbiter priority.
+    reg primed;
+    always @(posedge clk) primed<=!reset && peek_ready && fp_done;
+    wire chain=state==RESUME && primed && save_result && use_peek && !halt;
+    wire pick=(state==PICK && |(winner & ~skip) && !halt) || chain;
+    // Speculation expires after two edges. Only the two initial FPRs
+    // feed the preview, independently of the third synchronous read.
+    reg first_product;
+    always @(posedge clk)
+        first_product<=!reset && state==GET && cnt==8 && fp_fast && decode_fp;
+    wire preview=first_product ||
+                 (peek_ready && (state==RESUME || (state==FP_WAIT && fp_done)));
     mc_fpu fpu(.clk(clk),.reset(reset),.start(state==FP_EXEC),.ins(ins),
-        .preview(state==RESUME && peek_ready),.preview_dbl(peek_ins[25]),
+        .preview(preview),.preview_dbl(first_product ? ins[25] : peek_ins[25]),
         .a(f1),.b(f2),.c(f3),.integer_in(rs1),.frm(frm),
         .done(fp_done),.illegal(fp_illegal),.to_int(fp_int),
         .value(fp_result),.flags(fp_flags));
@@ -265,6 +279,18 @@ module mc_hub #(parameter N=26)(
     wire [63:0] ua_bits=(ins[13] ? 64'hffffffff : 64'hffff) << ua_shift;
     wire [63:0] ua_merged=({high_data,low_data} & ~ua_bits) | (ua_store & ua_bits);
 
+    // Do not refill a private DTLB before its valid RAM is
+    // cleared. The ordinary arbiter and translation walk cover the
+    // sweep. One shared guard also covers a back-to-back remote fence.
+    reg [4:0] flush_time;
+    wire mapping_ready=flush_time[4];
+    always @(posedge clk) begin
+        if(reset || (state==FENCE_OUT && fence>=1 && fence<=3))
+            flush_time<=0;
+        else if(!mapping_ready)
+            flush_time<=flush_time+1'b1;
+    end
+
     // Core service bus. GET pipelines the request and operand reads.
     always @* begin
         cmd=IDLE; idx=0; din=0; sel=who;
@@ -291,7 +317,7 @@ module mc_hub #(parameter N=26)(
               sel=peek_target;
               cmd=step==0 ? INS : PC;
           end
-          MAP_PAGE: begin cmd=MAP; din={15'd0,writable,translated[27:12]}; end
+          MAP_PAGE: if(mapping_ready) begin cmd=MAP; din={15'd0,writable,translated[27:12]}; end
           FENCE_OUT: case(fence)
             1: cmd=FLUSH_D;
             2: cmd=FLUSH;
@@ -310,10 +336,12 @@ module mc_hub #(parameter N=26)(
     reg [N-1:0] launched;
     reg selected_peek;
     always @(posedge clk) begin
-        selected_peek<=!reset && state==PICK && |(winner & ~skip) && !halt && use_peek;
+        selected_peek<=!reset && pick && use_peek;
         if(reset) launched<=0;
         else begin
-            if(state==PICK && |(winner & ~skip) && !halt) begin
+            if(chain && (launch_secondary || |(winner & (who | skip)) || !peek_valid))
+                $fatal(1,"FP handoff to unavailable request");
+            if(pick) begin
                 if(|(winner & launched)) $fatal(1,"duplicate hub grant");
                 if((winner & pending)!=winner) $fatal(1,"grant without request");
                 launched<=winner;
@@ -324,7 +352,7 @@ module mc_hub #(parameter N=26)(
                 $fatal(1,"FP read-ahead owner mismatch");
             if(state==FP_WAIT && |(peek_target & who))
                 $fatal(1,"FP read-ahead collision");
-            if(state==RESUME || state==ARB1) launched<=0;
+            if((state==RESUME && !chain) || state==ARB1) launched<=0;
         end
         if(!reset && priv_start && action==FP && state!=RESUME && state!=GPR)
             $fatal(1,"floating commit out of order");
@@ -345,7 +373,7 @@ module mc_hub #(parameter N=26)(
     always @(posedge clk) begin
         priv_start<=0; walk_start<=0; go<=0; save_result<=0;
         if(finish_peek) f3<=fq;
-        if(reset || state==PICK) peek_ready<=0;
+        if(reset || state==PICK || chain) peek_ready<=0;
         if(reset) begin
             ticks<=0; state<=INIT; cnt<=0; mask<='1; sleeping<=0;
             skip<=0; delay_count<=0; launch_secondary<=0;
@@ -365,17 +393,7 @@ module mc_hub #(parameter N=26)(
               ARB1: state<=ARB2;
               ARB2: state<=ARB3;
               ARB3: state<=PICK;
-              PICK: if(|(winner & ~skip) && !halt) begin
-                  who<=winner; h<=chosen; mask<=~(winner | (winner-1'b1));
-                  sleeping<=sleeping & ~winner;
-                  cnt<=0;
-                  state<=use_peek ? FP_EXEC : GET;
-                  if(peek_ready) begin
-                      pc<=peek_pc; ins<=peek_ins; rd<=peek_ins[11:7]; req<=ASSIST;
-                  end
-                  retire<=use_peek; writeback<=0; write_pair<=0; fence<=0;
-                  flags<=0; fp_changed<=0;
-              end
+              PICK: ;
               GET: begin
                   cnt<=cnt+1;
                   case(cnt)
@@ -390,6 +408,7 @@ module mc_hub #(parameter N=26)(
                     end
                     6: begin ins<=result; resume_pc<=pc; end
                     7: begin
+                        f1<=fq;
                         va<=result; rd<=ins[11:7];
                         case(req)
                           TRANSLATE_R,TRANSLATE_W: translate(result,{1'b0,req==TRANSLATE_W},DMAP);
@@ -400,7 +419,7 @@ module mc_hub #(parameter N=26)(
                         endcase
                     end
                     8: begin
-                        f1<=fq;
+                        f2<=fq;
                         instret<=ins[27] ? instret_hi[55:24] : {instret_hi[23:0],result[7:0]};
                         if(req==READ_LINE || req==OWN_LINE) begin
                             address<={result[27:12],va[11:0]}; operation<=req==OWN_LINE ? REFILL_X : REFILL_D;
@@ -408,7 +427,7 @@ module mc_hub #(parameter N=26)(
                         end
                     end
                     9: begin
-                        f2<=fq;
+                        f3<=fq;
                         // By now effective addresses, store FP data and
                         // both halves of instret are available. Dispatch
                         // operations that require no general register.
@@ -418,7 +437,7 @@ module mc_hub #(parameter N=26)(
                         end
                     end
                     10: begin
-                        f3<=fq; a6<=result;
+                        a6<=result;
                         // A fused instruction or a register-only FP op
                         // has all three inputs now. FCVT from integer and
                         // FMV from integer still wait for the GPR port.
@@ -503,7 +522,7 @@ module mc_hub #(parameter N=26)(
                     default: exception(2,ins);
                   endcase
               end
-              MAP_PAGE: state<=RESUME;
+              MAP_PAGE: if(mapping_ready) state<=RESUME;
               REFILL: if(mem_done) state<=RESUME;
               WAIT_PRIV: if(priv_done) begin
                   if(illegal) exception(2,ins);
@@ -623,6 +642,17 @@ module mc_hub #(parameter N=26)(
               end
               default: state<=INIT;
             endcase
+            if(pick) begin
+                  who<=winner; h<=chosen; mask<=~(winner | (winner-1'b1));
+                  sleeping<=sleeping & ~winner;
+                  cnt<=0;
+                  state<=use_peek ? FP_EXEC : GET;
+                  if(peek_ready) begin
+                      pc<=peek_pc; ins<=peek_ins; rd<=peek_ins[11:7]; req<=ASSIST;
+                  end
+                  retire<=use_peek; writeback<=0; write_pair<=0; fence<=0;
+                  flags<=0; fp_changed<=0;
+            end
         end
     end
 endmodule

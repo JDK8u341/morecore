@@ -108,16 +108,22 @@ module bridge_tb;
         repeat(20) @(negedge clk);reset=0;
         repeat(20) @(negedge clk);calib=1;
         get(0,word);
-        if(word!==32'h4d430202) $fatal(1,"wrong GP0 ID");
-        put(8,32'h80000000);
-        for(j=0;j<4096;j=j+4) put(4096+j,{image[j+3],image[j+2],image[j+1],image[j]});
-        put(4,1); idle();
-        for(j=0;j<4096;j=j+4) put(4096+j,32'h12345678);
-        put(4,2); idle();
-        for(j=0;j<4096;j=j+4) begin
-            put(20,j/4); get(24,word);
-            expect_word={image[j+3],image[j+2],image[j+1],image[j]};
-            if(word!==expect_word) $fatal(1,"page mismatch %x got=%x ref=%x",j,word,expect_word);
+        if(word!==32'h4d430302) $fatal(1,"wrong GP0 ID");
+        for(integer off=0;off<4096;off=off+512) begin
+            put(8,32'h80000000+off);
+            for(j=off;j<off+512;j=j+4)
+                put(4096+j-off,{image[j+3],image[j+2],image[j+1],image[j]});
+            put(4,1); idle();
+        end
+        for(integer off=3584;off>=0;off=off-512) begin
+            put(8,32'h80000000+off);
+            for(j=0;j<512;j=j+4) put(4096+j,32'h12345678);
+            put(4,2); idle();
+            for(j=off;j<off+512;j=j+4) begin
+                put(20,(j-off)/4); get(24,word);
+                expect_word={image[j+3],image[j+2],image[j+1],image[j]};
+                if(word!==expect_word) $fatal(1,"page mismatch %x got=%x ref=%x",j,word,expect_word);
+            end
         end
         if(!data_first || !together) $fatal(1,"insufficient MIG coverage");
         $display("GP0 readback passed. Data-first %d simultaneous %d",data_first,together);

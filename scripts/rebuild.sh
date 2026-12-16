@@ -6,7 +6,7 @@ cd "$MC"
 if [[ -z ${N:-} && -f BUILD.txt ]]; then
     N=$(sed -n 's/^N=\([0-9]*\)$/\1/p' BUILD.txt)
 fi
-export N=${N:-26} RUNS=${RUNS:-3000000}
+export N=${N:-28} RUNS=${RUNS:-3000000}
 [[ $N =~ ^[0-9]+$ && $N -ge 1 && $N -le 32 ]]
 for tool in "${CROSS_COMPILE}gcc" riscv64-unknown-elf-gcc qemu-riscv32 dtc cpio python3; do
     command -v "$tool" >/dev/null || { echo "Missing: $tool" >&2; exit 1; }

@@ -1,5 +1,5 @@
 MoreCore development tree
-N=26
+N=28
 CORE_HZ=166666667
 DEFAULT_HZ=25
 

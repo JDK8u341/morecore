@@ -67,63 +67,29 @@ module mc_line_ui(
     end
 endmodule
 
-// Port A serves 32-bit words. Port B serves complete MIG beats.
-// Ownership is exclusive, transferred by the line request and response.
-module mc_line_ram #(parameter W=4)(
-    input wire aclk,aen,awrite,
-    input wire [W-1:0] ai,
-    input wire [31:0] a_in,
-    output wire [31:0] a_out,
-    input wire bclk,ben,bwrite,
-    input wire [W-3:0] bi,
-    input wire [127:0] b_in,
-    output wire [127:0] b_out
-);
-    reg [1:0] lane;
-    wire [31:0] data [0:3];
-    always @(posedge aclk) if(aen) lane<=ai[1:0];
-    assign a_out=data[lane];
-    genvar s;
-    for(s=0;s<4;s=s+1) begin: bank
-        (* ram_style="block" *) reg [31:0] ram [0:(1<<(W-2))-1];
-        reg [31:0] qa,qb;
-        wire wr=awrite && ai[1:0]==s;
-        always @(posedge aclk) if(aen) begin
-            if(wr) ram[ai[W-1:2]]<=a_in;
-            else qa<=ram[ai[W-1:2]];
-        end
-        always @(posedge bclk) if(ben) begin
-            if(bwrite) ram[bi]<=b_in[32*s+:32];
-            else qb<=ram[bi];
-        end
-        assign data[s]=qa;
-        assign b_out[32*s+:32]=qb;
-    end
-endmodule
-
 // The host aperture and the MIG page mover share the same clock.
 // Read or write just one row in a cycle. The host can update one
 // word without disturbing the other three words in the MIG beat.
 module mc_host_ram(
     input wire aclk,aen,awrite,
-    input wire [9:0] ai,
+    input wire [6:0] ai,
     input wire [31:0] a_in,
     output wire [31:0] a_out,
     input wire ben,bwrite,
-    input wire [7:0] bi,
+    input wire [4:0] bi,
     input wire [127:0] b_in,
     output reg [127:0] b_out
 );
-    (* ram_style="block" *) reg [127:0] ram [0:255];
+    (* ram_style="distributed" *) reg [127:0] ram [0:31];
     reg [1:0] lane;
-    wire [7:0] addr=ben ? bi : ai[9:2];
+    wire [4:0] addr=ben ? bi : ai[6:2];
     wire [127:0] data=ben ? b_in : {4{a_in}};
     wire [3:0] wen=ben ? {4{bwrite}} : (aen && awrite ? (4'b1<<ai[1:0]) : 4'd0);
     integer i;
     always @(posedge aclk) begin
         if(aen) lane<=ai[1:0];
-        for(i=0;i<16;i=i+1)
-            if(wen[i/4]) ram[addr][8*i+:8]<=data[8*i+:8];
+        for(i=0;i<4;i=i+1)
+            if(wen[i]) ram[addr][32*i+:32]<=data[32*i+:32];
         if((aen || ben) && !(|wen)) b_out<=ram[addr];
 `ifndef SYNTHESIS
         if(ben && aen) $fatal(1,"simultaneous page buffer owners");
