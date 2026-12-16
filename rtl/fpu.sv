@@ -52,7 +52,7 @@ module mc_product(input wire clk,input wire [52:0] a,b,output reg [105:0] p);
 endmodule
 
 module mc_fpu(
-    input wire clk,reset,start,
+    input wire clk,reset,start,preview,preview_dbl,
     input wire [31:0] ins,integer_in,
     input wire [63:0] a,b,c,
     input wire [2:0] frm,
@@ -124,7 +124,34 @@ module mc_fpu(
     reg [109:0] sum;
     reg carry_low,cancelled;
     wire [105:0] product;
-    mc_product mult(.clk(clk),.a(x),.b(y),.p(product));
+    // Start multiplying normal significands during another hart's
+    // RESUME. Only a launch exactly two cycles later may consume this
+    // product. Decode still handles boxing, exceptions, zeros and
+    // subnormal normalization before the product can affect the result.
+    wire [52:0] ahead_a={1'b1,preview_dbl ? a[51:0] : {a[22:0],29'd0}};
+    wire [52:0] ahead_b={1'b1,preview_dbl ? b[51:0] : {b[22:0],29'd0}};
+    mc_product mult(.clk(clk),.a(preview ? ahead_a : x),
+                    .b(preview ? ahead_b : y),.p(product));
+    reg [1:0] lead;
+    reg match_lead,early_normal;
+    always @(posedge clk) begin
+        lead<=reset ? 2'b00 : {lead[0],preview};
+        if(start) match_lead<=lead[1];
+        if(state==DECODE) early_normal<=match_lead && x[52] && y[52] &&
+                      (!fused || z[52] || zc);
+    end
+`ifndef SYNTHESIS
+    reg [63:0] test_a,test_b;
+    reg test_dbl;
+    always @(posedge clk) begin
+        if(preview) begin
+            if(!reset && (start || state!=IDLE || unpacking)) $fatal(1,"busy FP preview");
+            test_a<=a; test_b<=b; test_dbl<=preview_dbl;
+        end
+        if(!reset && start && lead[1] && (test_dbl!=ins[25] || test_a!=a || test_b!=b))
+            $fatal(1,"stale FP preview");
+    end
+`endif
     wire signed [13:0] emin=dbl ? -14'sd1022 : -14'sd126;
     wire signed [13:0] emax=dbl ? 14'sd1023 : 14'sd127;
     reg signed [13:0] target;
@@ -313,7 +340,10 @@ module mc_fpu(
               if(!y[52] && !zb) begin y<=y<<1; ey<=ey-1; end
               if(!z[52] && !zc) begin z<=z<<1; ez<=ez-1; end
               if((x[52] || za) && (y[52] || zb || (!fused && fn==ROOT)) && (z[52] || zc || !fused)) begin
-                  if(fused || fn==FMUL) begin count<=early_product ? 4 : 5; state<=MUL; end
+                  if(fused || fn==FMUL) begin
+                      count<=early_normal ? 0 : early_product ? 4 : 5;
+                      state<=MUL;
+                  end
                   else if(fn==FDIV) begin
                       rem<={5'd0,x}; root<=0; count<=dbl ? 56 : 27; e<=ex-ey; state<=DIV;
                   end else if(fn==ROOT) begin

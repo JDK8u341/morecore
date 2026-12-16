@@ -1,6 +1,6 @@
 // Integer-only simulation harness. Never included in hardware builds.
 module mc_fpu(
-    input wire clk,reset,start,
+    input wire clk,reset,start,preview,preview_dbl,
     input wire [31:0] ins,integer_in,
     input wire [63:0] a,b,c,
     input wire [2:0] frm,

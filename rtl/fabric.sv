@@ -35,9 +35,9 @@ module mc_fabric #(parameter N=26)(
     wire [7:0] div_pending [0:DG-1],answers [0:DG-1];
     wire [527:0] div_inputs [0:DG-1];
     wire [31:0] div_out [0:DG-1];
-    // An idle service slot can carry an independent quotient in each
+    // A free inbound data slot can carry an independent quotient in each
     // pair of clusters. A blocked result remains valid until accepted.
-    wire grant=c1==IDLE;
+    wire grant=reply_slot(c1);
     genvar h,u,d;
     for (d=0;d<DG;d=d+1) begin: unit
         mc_cluster_div divide(.clk(clk),.reset(reset),.pending(div_pending[d]),.grant(grant),
@@ -53,11 +53,8 @@ module mc_fabric #(parameter N=26)(
         assign div_pending[h/2][4*(h%2)+:4]=requests;
         assign div_inputs[h/2][264*(h%2)+:264]=inputs;
         reg [3:0] completed;
-        (* dont_touch="yes" *) reg [4:0] c2;
-        (* dont_touch="yes" *) reg [9:0] x2;
-        (* dont_touch="yes" *) reg [31:0] d2;
+        (* keep="yes" *) reg [31:0] d2;
         always @(posedge clk) begin
-            c2<=c1; x2<=x1;
             d2<=grant ? div_out[h/2] : d1;
             completed<=!reset && grant ? answers[h/2][4*(h%2)+:4] : 0;
             group_reply[h]<=replies[4*h]|replies[4*h+1]|replies[4*h+2]|replies[4*h+3];
@@ -65,9 +62,18 @@ module mc_fabric #(parameter N=26)(
         for(u=0;u<4;u=u+1) begin: lane
             localparam ID=h*4+u;
             if(ID<N) begin: populated
-                reg s2,i2;
-                always @(posedge clk) begin s2<=s1[ID]; i2<=i1[ID]; end
-                mc_core hart(.clk(clk),.reset(reset),.sel(s2),.irq(i2),
+                // An unselected hart always receives IDLE. Decode
+                // selection in the second distribution stage, close
+                // to each core's BRAMs and snoop tag write port.
+                (* dont_touch="yes" *) reg [4:0] c2;
+                (* dont_touch="yes" *) reg [9:0] x2;
+                reg i2;
+                always @(posedge clk) begin
+                    c2<=s1[ID] ? c1 : IDLE;
+                    x2<=x1;
+                    i2<=i1[ID];
+                end
+                mc_core hart(.clk(clk),.reset(reset),.irq(i2),
                      .retire_phase(rp[ID]),
                      .div_req(requests[u]),.div_operands(inputs[66*u+:66]),
                      .div_ack(completed[u]),

@@ -10,13 +10,19 @@ extern "C" {
 #include <algorithm>
 
 static std::mt19937_64 rng(0xac8807020);
-static Vmc_fpu f;
+static uint64_t cycles;
+double sc_time_stamp(){return static_cast<double>(cycles);}
+// Delay construction until Verilator has initialized its scope registry.
+static Vmc_fpu& model(){
+    static Vmc_fpu dut;
+    return dut;
+}
 static int errors=0, tests=0, longest=0;
 static FILE *code=nullptr, *records=nullptr;
 static void word(FILE *fp,uint32_t v){
     for(int byte=0;byte<4;byte++) if(fputc((v>>(8*byte))&255,fp)==EOF) std::exit(3);
 }
-static void edge(){f.clk=0;f.eval();f.clk=1;f.eval();}
+static void edge(){auto& f=model();++cycles;f.clk=0;f.eval();f.clk=1;f.eval();}
 static uint64_t single(uint32_t x){return 0xffffffff00000000ull|x;}
 static uint64_t random_fp(int d){
     static const uint64_t edge64[]={0,1,2,0x000fffffffffffff,0x0010000000000000,0x0010000000000001,
@@ -30,7 +36,8 @@ static uint64_t random_fp(int d){
     if(d) return rng()%3 ? rng() : edge64[i]^(rng()&1ull)<<63;
     return single(rng()%3 ? uint32_t(rng()) : edge32[i]^((rng()&1)<<31));
 }
-int check(int op,int d,int rm,uint64_t a,uint64_t b,uint64_t c,uint32_t x,int u){
+int check(int op,int d,int rm,uint64_t a,uint64_t b,uint64_t c,uint32_t x,int u,int scenario=-1){
+    auto& f=model();
     const uint64_t operands[3]={a,b,c};
     const bool fused=op>=32;
     uint32_t ins=fused ? (0x43+4*(op-32)) : (0x53 | op<<27);
@@ -38,6 +45,17 @@ int check(int op,int d,int rm,uint64_t a,uint64_t b,uint64_t c,uint32_t x,int u)
     if(op==24 || op==26) ins|=u<<20;
     if(op==8) ins|=(!d)<<20;
     ins|=((op==4 || op==5 || op==20 || op==28 || op==30 || (rng()&1)) ? rm : 7)<<12;
+    // Mix direct grants, successful previews and stale previews
+    // without changing the seeded instruction or operand stream.
+    if(scenario<0) scenario=tests&3;
+    if(scenario){
+        const bool abandon=scenario==3;
+        f.preview_dbl=abandon ? !d : d;
+        f.a=abandon ? ~a : a; f.b=abandon ? ~b : b;
+        f.preview=1; edge(); f.preview=0;
+        f.a=~a; f.b=~b; edge();
+        if(abandon) edge();
+    }
     f.ins=ins;f.a=a;f.b=b;f.c=c;f.integer_in=x;f.frm=rm;
     f.start=1;edge();f.start=0;
     // The shared register file can begin reading another hart at once.
@@ -147,11 +165,15 @@ static void boundaries(int d) {
     }
     int div=check(3,d,0,one,three,0,0,0);
     int root=check(11,d,0,two,0,0,0,0);
-    int fma=check(32,d,0,one,three,one,0,0);
+    int fma=check(32,d,0,one,three,one,0,0,0);
+    int early=check(32,d,0,one,three,one,0,0,1);
+    printf("binary%d FMA with preview %d cycles after grant\n",d?64:32,early);
+    if(early+4!=fma) ++errors;
     printf("binary%d start to done: 1/3 %d cycles, sqrt(2) %d, fma(1,3,1) %d\n",
            d?64:32,div,root,fma);
 }
 static void illegal(uint32_t ins, int frm) {
+    auto& f=model();
     f.ins=ins; f.frm=frm; f.start=1; edge(); f.start=0;
     int n=0;
     do {edge();if(++n>400) exit(2);} while(!f.done);
@@ -161,6 +183,7 @@ static void illegal(uint32_t ins, int frm) {
     }
 }
 int main(int argc,char **argv){
+    auto& f=model();
     if(argc==4){
         code=fopen(argv[2],"wb");records=fopen(argv[3],"wb");
         if(!code || !records) return 3;

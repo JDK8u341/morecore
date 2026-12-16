@@ -8,7 +8,7 @@ module mc_cluster_div(
     output reg [7:0] reply,
     output reg [31:0] result
 );
-    localparam PICK=0,SELECT=1,START=2,WAITING=3,RELEASE=4,CHOOSE=5;
+    localparam PICK=0,SELECT=1,START=2,WAITING=3,RELEASE=4;
     reg [2:0] state;
     reg [7:0] owner,mask;
     // After accepting a result, the old request remains visible until
@@ -19,7 +19,9 @@ module mc_cluster_div(
     wire [7:0] chosen=candidates & (~candidates+1'b1);
     (* keep="yes" *) wire [1:0] lane;
     assign lane={|(owner & 8'hcc),|(owner & 8'haa)};
-    reg [65:0] args,lo,hi;
+    reg [65:0] lo,hi;
+    reg use_hi;
+    wire [65:0] args=use_hi ? hi : lo;
     wire done;
     wire [31:0] value;
     mc_div divider(.clk(clk),.reset(reset),.start(state==START),
@@ -38,9 +40,9 @@ module mc_cluster_div(
                 2: begin lo<=operands[132+:66]; hi<=operands[396+:66]; end
                 3: begin lo<=operands[198+:66]; hi<=operands[462+:66]; end
               endcase
-              state<=CHOOSE;
+              use_hi<=|owner[7:4];
+              state<=START;
           end
-          CHOOSE: begin args<=|owner[7:4] ? hi : lo; state<=START; end
           START: state<=WAITING;
           WAITING: if(done) begin
               result<=value; reply<=owner; state<=RELEASE;

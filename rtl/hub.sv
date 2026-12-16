@@ -150,7 +150,10 @@ module mc_hub #(parameter N=26)(
     wire fp_done,fp_illegal,fp_int;
     wire [63:0] fp_result;
     wire [4:0] fp_flags;
+    // RESUME precedes PICK and FP_EXEC. If the next winner changes,
+    // GET intervenes and the product expires before it can be consumed.
     mc_fpu fpu(.clk(clk),.reset(reset),.start(state==FP_EXEC),.ins(ins),
+        .preview(state==RESUME && peek_ready),.preview_dbl(peek_ins[25]),
         .a(f1),.b(f2),.c(f3),.integer_in(rs1),.frm(frm),
         .done(fp_done),.illegal(fp_illegal),.to_int(fp_int),
         .value(fp_result),.flags(fp_flags));
@@ -271,8 +274,7 @@ module mc_hub #(parameter N=26)(
             0: cmd=PC;
             1: cmd=INS;
             2: cmd=VA;
-            3: cmd=PA;
-            4: cmd=COUNT;
+            3: cmd=PAGE_COUNT;
             // Speculate the two SBI selectors in free slots while the
             // instruction word returns. Only an ECALL can consume them.
             5: if(req==ASSIST) begin cmd=RDREG; idx=16; end
@@ -395,13 +397,14 @@ module mc_hub #(parameter N=26)(
                     end
                     8: begin
                         f1<=fq;
+                        instret<=ins[27] ? instret_hi[55:24] : {instret_hi[23:0],result[7:0]};
                         if(req==READ_LINE || req==OWN_LINE) begin
-                            address<=result[27:0]; operation<=req==OWN_LINE ? REFILL_X : REFILL_D;
+                            address<={result[27:12],va[11:0]}; operation<=req==OWN_LINE ? REFILL_X : REFILL_D;
                             go<=1; state<=REFILL;
                         end
                     end
                     9: begin
-                        f2<=fq; instret<=ins[27] ? instret_hi[55:24] : {instret_hi[23:0],result[7:0]};
+                        f2<=fq;
                         // By now effective addresses, store FP data and
                         // both halves of instret are available. Dispatch
                         // operations that require no general register.

@@ -5,7 +5,7 @@
 // exclusive grant permits writes. The hub is the sole writer of tags.
 module mc_core(
     input wire clk, reset,
-    input wire sel, irq,
+    input wire irq,
     input wire [4:0] cmd,
     input wire [9:0] idx,
     input wire [31:0] din,
@@ -35,7 +35,7 @@ module mc_core(
     reg [1:0] fa,fb;
     (* shreg_extract="no" *) reg [29:0] qlink,dlink,xlink,mlink,tlink;
     wire [29:0] seq_pc=fpc[31:2]+1'b1;
-    // Send eight low bits on COUNT and the corresponding carry phase
+    // Send eight low bits on PAGE_COUNT and the corresponding carry phase
     // continuously. The scanner visits each hart within 64 clocks.
     // A continuously retiring hart toggles at most once in 256 clocks.
     reg [8:0] retired;
@@ -85,21 +85,21 @@ module mc_core(
     // Avoid same-address block RAM read/write even with disjoint byte masks.
     assign stall=dhit && dv && ((xv && (dep_x || (xstore && uses_mem && !disjoint))) ||
                          (mv && dep_m));
-    wire run=sel && cmd==RUN;
-    wire flush=sel && cmd==FLUSH;
-    wire ic_flush=flush || (sel && cmd==FENCEI);
+    wire run=cmd==RUN;
+    wire flush=cmd==FLUSH;
+    wire ic_flush=flush || (cmd==FENCEI);
     wire ival;
     mc_valid64 ic_valid(.clk(clk),.clear(reset || ic_flush),
-        .set(sel && cmd==ITAG),.write_index(req_pc[11:6]),
+        .set(cmd==ITAG),.write_index(req_pc[11:6]),
         .read_index(fpc[11:6]),.hit0(ival),.hit1());
     (* ram_style="distributed" *) reg [20:0] itag [0:63];
     (* ram_style="block" *) reg [31:0] ic [0:1023];
     always @(posedge clk) begin
         // Sv32 translation preserves the 4 KiB page offset. Reuse the
         // local PC for the set to avoid broadcasting a high-fanout decoder.
-        if(sel && cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<=din;
+        if(cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<=din;
         if(active && !stall) qi<=ic[fpc[11:2]];
-        if(sel && cmd==ITAG) itag[req_pc[11:6]]<={priv,req_pc[31:12]};
+        if(cmd==ITAG) itag[req_pc[11:6]]<={priv,req_pc[31:12]};
         if(!stall) begin
             qhit<=ival && itag[fpc[11:6]]=={priv,fpc[31:12]};
             qpc<=fpc;
@@ -125,8 +125,8 @@ module mc_core(
     integer k;
     initial for(k=0;k<32;k=k+1) rf[k]=0;
     // The local divider can complete via the normal externally written
-    // GPR port. It borrows a slot only when the command bus is idle.
-    wire extwr=(sel && cmd==WRREG) || div_ack;
+    // GPR port. Read commands can use the return path at the same time.
+    wire extwr=(cmd==WRREG) || div_ack;
     wire [4:0] wridx=extwr ? (div_ack ? req_ins[11:7] : idx[4:0]) : wd;
     always @(posedge clk) begin
         if((extwr || wv) && wridx!=0) rf[wridx]<=extwr ? din : wr;
@@ -139,19 +139,33 @@ module mc_core(
     wire link_b=op==JAL || op==JALR;
     wire imm_b=op==IMM || op==AUIPC || op==LUI || link_b;
     wire pc_a=op==AUIPC;
+    // SLT and SLTU only forward one bit. If X is about to produce
+    // that bit, synchronously clear the corresponding operand register
+    // and select it for bits 31:1. This removes a 32-bit mask from the
+    // arithmetic DSP feedback loop. Other dependencies are unchanged.
+    wire from_x_a=!pc_a && xv && xd!=0 && ax;
+    wire from_x_b=!imm_b && xv && xd!=0 && bx;
+    reg less_a,less_b;
+    wire mlt,meq;
     reg [31:0] imm;
     wire [4:0] rfa=active ? rs1 : idx[4:0];
     wire [31:0] rfa_data=rf[rfa];
     always @(posedge clk) begin
-        ra<=pc_a ? dpc : (wv && wd!=0 && wd==rs1) ? wr : rfa_data;
-        rb<=link_b ? {dlink,2'b00} : imm_b ? imm :
+        less_a<=from_x_a && xslt;
+        less_b<=from_x_b && xslt;
+        if(from_x_a && xslt) ra<=0;
+        else ra<=pc_a ? dpc : (wv && wd!=0 && wd==rs1) ? wr : rfa_data;
+        if(from_x_b && xslt) rb<=0;
+        else rb<=link_b ? {dlink,2'b00} : imm_b ? imm :
             (wv && wd!=0 && wd==rs2) ? wr : rf[rs2];
     end
     // Resolve priority once in decode. Each X-stage bit now needs
     // four data inputs and two select bits, fitting one LUT6.
-    wire [31:0] mfwd;
-    wire [31:0] a=fa[1] ? (fa[0] ? wr : tr) : (fa[0] ? mfwd : ra);
-    wire [31:0] b=fb[1] ? (fb[0] ? wr : tr) : (fb[0] ? mfwd : rb);
+    wire [31:0] alu_result;
+    wire [31:0] data_a=fa[1] ? (fa[0] ? wr : tr) : (fa[0] ? alu_result : ra);
+    wire [31:0] data_b=fb[1] ? (fb[0] ? wr : tr) : (fb[0] ? alu_result : rb);
+    wire [31:0] a={data_a[31:1],data_a[0] | (less_a && mlt)};
+    wire [31:0] b={data_b[31:1],data_b[0] | (less_b && mlt)};
 
     reg fast;
     always @* begin
@@ -189,9 +203,9 @@ module mc_core(
             (op==OP && di[30] && fun==0) ? 3'b001 :
             op==OP || op==IMM ? fun : 0;
         xmiss<=!dhit || ic_flush; xslow<=!fast;
-        fa<=pc_a ? 0 : xv && xd!=0 && ax ? 1 : mv && md!=0 && am ? 2 :
+        fa<=pc_a ? 0 : from_x_a ? (xslt ? 0 : 1) : mv && md!=0 && am ? 2 :
             tv && td!=0 && td==rs1 ? 3 : 0;
-        fb<=imm_b ? 0 : xv && xd!=0 && bx ? 1 : mv && md!=0 && bm ? 2 :
+        fb<=imm_b ? 0 : from_x_b ? (xslt ? 0 : 1) : mv && md!=0 && bm ? 2 :
             tv && td!=0 && td==rs2 ? 3 : 0;
         xlink<=dlink; mlink<=xlink; tlink<=mlink;
     end
@@ -200,10 +214,8 @@ module mc_core(
     wire [31:0] lhs=xusepc ? xpc : a;
     wire [31:0] ma;
     mc_add address(.clk(clk),.en(1'b1),.a(lhs),.b(ximm),.sub(1'b0),.value(ma));
-    wire [31:0] logic_value;
-    wire mlt,meq;
     mc_logic logic_unit(.clk(clk),.a(a),.b(b),.op(xlogic),.pass_b(xpass),
-        .value(logic_value),.lt(mlt),.eq(meq));
+        .value(alu_result),.lt(mlt),.eq(meq));
     reg mjump,mbranch;
     wire mcond=(mi[14] ? mlt : meq) ^ mi[12];
     wire mtaken=mjump || (mbranch && mcond);
@@ -300,15 +312,25 @@ module mc_core(
     // Share the local multiplier with shifts. For a right shift by k
     // the high 32 bits of a * 2^(32-k) give the result. For k=0 use
     // the low half of a * 1, including negative arithmetic operands.
+    // Decode the one-hot multiplier as an outer product. For right
+    // shifts, negating the low three bits borrows from the upper
+    // two iff the low part is nonzero. All compares fit one LUT6.
     wire [31:0] scale;
+    (* keep="yes" *) wire [7:0] column;
+    (* keep="yes" *) wire [3:0] row;
     genvar g;
-    for(g=0;g<32;g=g+1) begin : power
-        localparam [4:0] left=g, right=5'd0-left;
-        assign scale[g]=xi[14] ? b[4:0]==right : b[4:0]==left;
+    for(g=0;g<8;g=g+1) begin : power_low
+        localparam [2:0] lo=g, reverse=3'd0-lo;
+        assign column[g]=xi[14] ? b[2:0]==reverse : b[2:0]==lo;
     end
-    // Both the arithmetic result and a link address now come from
-    // one DSP P register, in parallel with address/target generation.
-    assign mfwd=mslt ? {31'd0,mlt} : logic_value;
+    for(g=0;g<4;g=g+1) begin : power_high
+        localparam [1:0] hi=g, reverse=2'd0-hi, borrowed=reverse-1'b1;
+        assign row[g]=!xi[14] ? b[4:3]==hi :
+                (|b[2:0]) ? b[4:3]==borrowed : b[4:3]==reverse;
+    end
+    for(g=0;g<32;g=g+1) begin : power
+        assign scale[g]=row[g/8] && column[g%8];
+    end
     reg signed [32:0] mx,my;
     (* use_dsp="yes" *) reg signed [65:0] prod;
     reg tbadpc;
@@ -321,7 +343,9 @@ module mc_core(
         prod<=mx*my;
         ms<=b; mi<=xi; mpc<=xpc; md<=xd;
         mload<=xload; mstore<=xstore; mmul<=xmul; mmiss<=xmiss || ic_flush; mslow<=xslow;
-        ta<=ma; ts<=ms; tr<=mfwd;
+        ta<=ma; ts<=ms;
+        tr[31:1]<=mslt ? 31'b0 : alu_result[31:1];
+        tr[0]<=mslt ? mlt : alu_result[0];
         ti<=mi; tpc<=mpc; td<=md;
         tload<=mload; tstore<=mstore; tmiss<=mmiss || ic_flush; tslow<=mslow;
         tbadpc<=!mmiss && mtaken && ma[1];
@@ -338,9 +362,9 @@ module mc_core(
     wire tm1=tv1 && te1[32:17]=={priv,ma[31:17]};
     reg [15:0] page;
     reg mapped,map_way,req_way;
-    wire install=sel && cmd==MAP;
+    wire install=cmd==MAP;
     mc_valid64 #(.DUAL(1)) tlb_valid(.clk(clk),
-        .clear(reset || flush || (sel && cmd==FLUSH_D)),
+        .clear(reset || flush || (cmd==FLUSH_D)),
         .set(install),.write_index({rsno,req_way}),.read_index({tsno,1'b0}),
         .hit0(tv0),.hit1(tv1));
     always @(posedge clk) begin
@@ -361,21 +385,25 @@ module mc_core(
     wire [5:0] set_no=idx[9:4];
     wire probed=cmd==PROBE_X || cmd==PROBE_S;
     reg [17:0] victim0,victim1;
-    reg [15:0] probe_page;
+    reg match0,match1;
     reg [5:0] probe_set;
     reg probe_valid,probe_evict,probe_x,probe_way;
     // The service port shares the LUTRAM write address. Probes are
     // separated by S_COMPARE and S_RESP. The independent M-stage port
     // continues to look up a local line every cycle.
     wire [5:0] tag_idx=probe_valid ? probe_set : set_no;
+    // Compare the asynchronous service reads before registering
+    // the replacement decision. The next cycle only selects a way and
+    // drives the LUTRAM write strobes.
+    wire [17:0] tag0=dtag0[tag_idx],tag1=dtag1[tag_idx];
     always @(posedge clk) begin
-        victim0<=dtag0[tag_idx]; victim1<=dtag1[tag_idx];
-        probe_way<=next_way[set_no]; probe_page<=din[15:0]; probe_set<=set_no;
-        probe_valid<=!reset && sel && (probed || cmd==EVICT);
+        victim0<=tag0; victim1<=tag1;
+        match0<=tag0[17] && tag0[15:0]==din[15:0];
+        match1<=tag1[17] && tag1[15:0]==din[15:0];
+        probe_way<=next_way[set_no]; probe_set<=set_no;
+        probe_valid<=!reset && (probed || cmd==EVICT);
         probe_evict<=cmd==EVICT; probe_x<=cmd==PROBE_X;
     end
-    wire match0=victim0[17] && victim0[15:0]==probe_page;
-    wire match1=victim1[17] && victim1[15:0]==probe_page;
     // EVICT precedes every refill, including upgrades. Reuse an existing
     // tag before choosing an empty way or a round-robin victim.
     wire choose1=match1 || (!match0 && victim0[17] && (!victim1[17] || probe_way));
@@ -391,12 +419,12 @@ module mc_core(
             oldpage<=invalid1 ? victim1[15:0] : victim0[15:0];
             drain_way<=invalid1;
         end
-        if(sel && cmd==DTAG) next_way[set_no]<=!fill_way;
+        if(cmd==DTAG) next_way[set_no]<=!fill_way;
         // Lower bits of an invalid tag are ignored. Use the same data
         // input for fill, reset and invalidate and vary only validity.
-        if((sel && cmd==DTAG && !fill_way) || invalid0 || cmd==SCRUB)
+        if((cmd==DTAG && !fill_way) || invalid0 || cmd==SCRUB)
             dtag0[tag_idx]<={cmd==DTAG,din[16:0]};
-        if((sel && cmd==DTAG && fill_way) || invalid1 || cmd==SCRUB)
+        if((cmd==DTAG && fill_way) || invalid1 || cmd==SCRUB)
             dtag1[tag_idx]<={cmd==DTAG,din[16:0]};
     end
     wire [17:0] line0=dtag0[ma[11:6]],line1=dtag1[ma[11:6]];
@@ -411,12 +439,16 @@ module mc_core(
         conflict<=probe_valid && probe_set==ma[11:6];
     end
     wire hit=(hit0 || hit1) && !conflict;
-    wire drain=sel && cmd==DRAIN && dirty;
+    wire drain=cmd==DRAIN && dirty;
     reg stolen;
-    wire fill=sel && cmd==DWORD;
+    wire fill=cmd==DWORD;
     (* ram_style="block" *) reg [31:0] dc0 [0:1023],dc1 [0:1023];
     reg [31:0] q0,q1;
-    wire [31:0] q=hit1 ? q1 : q0;
+    // A stolen data read always replays any colliding local load.
+    // The same BRAM selection feeds writeback and the service tree.
+    wire data_way=stolen ? drain_way : hit1;
+    (* keep="yes" *) wire [31:0] q;
+    assign q=data_way ? q1 : q0;
     wire [9:0] di_addr=drain ? idx : ma[11:2];
     wire [9:0] dw_addr=fill ? idx : ta[11:2];
     wire [3:0] mask=ti[13] ? 4'b1111 : ti[12] ? (ta[1] ? 4'b1100 : 4'b0011) : 4'b0001 << ta[1:0];
@@ -524,32 +556,35 @@ module mc_core(
             end
         end
     end
-    // Shared response tree is registered both here and at the cluster root.
+    // Two four-input selects feed the registered OR tree. An
+    // unselected hart drives zero via the output register reset.
+    (* keep="yes" *) wire [31:0] read_value;
+    assign read_value=cmd[1] ? (cmd[0] ? req_va : req_ins) :
+                               (cmd[0] ? req_pc : rfa_data);
+    wire reading_reg=cmd==PC || cmd==INS || cmd==VA || cmd==RDREG;
+    wire respond=stolen || ((reading_reg || cmd==PAGE_COUNT || cmd==PROBE_RESULT));
+    wire [1:0] port=stolen ? 3 : reading_reg ? 0 : cmd==PAGE_COUNT ? 1 : 2;
+    wire [31:0] snooped={dirty,local_match,14'd0,dirty ? oldpage : 16'd0};
     always @(posedge clk) begin
-        dout<=0;
-        if(sel) case(cmd)
-            PC: dout<=req_pc;
-            INS: dout<=req_ins;
-            VA: dout<=req_va;
-            PA: dout<={4'b1000,req_page,req_va[11:0]};
-            RDREG: dout<=rfa_data;
-            PROBE_RESULT: dout<={dirty,local_match,14'd0,dirty ? oldpage : 16'd0};
-            COUNT: dout<={24'd0,retired[7:0]};
-            default: dout<=0;
+        if(!respond) dout<=0;
+        else case(port)
+          0: dout<=read_value;
+          1: dout<={4'b0,req_page,4'b0,retired[7:0]};
+          2: dout<=snooped;
+          3: dout<=q;
         endcase
-        if(stolen) dout<=drain_way ? q1 : q0;
     end
 `ifndef SYNTHESIS
     always @(posedge clk) if(!reset) begin
-        if(probe_valid && sel && (probed || cmd==EVICT || cmd==DTAG))
+        if(probe_valid && (probed || cmd==EVICT || cmd==DTAG))
             $fatal(1,"overlapping tag commands");
-        if(div_ack && (active || wv || !div_req || cmd!=IDLE))
+        if(div_ack && (active || wv || !div_req || !reply_slot(cmd)))
             $fatal(1,"divider completion conflict");
         if(tv && tdiv && !issue_stop) $fatal(1,"divide committed without assistance");
         if(div_ack && fpc!=req_pc+4) $fatal(1,"divider resume");
         if(qv && fpc!=(qpred ? {qtarget,2'b0} : qpc+4)) $fatal(1,"fetch invariant");
         if(mv && (mjump || mbranch) && !mmiss && {mlink,2'b0}!=mpc+4) $fatal(1,"link PC");
-        if(sel && cmd==RDREG && active) $fatal(1,"GPR port conflict");
+        if(cmd==RDREG && active) $fatal(1,"GPR port conflict");
     end
 `endif
 endmodule
