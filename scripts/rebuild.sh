@@ -31,10 +31,7 @@ if [ "${SIM:-1}" = 1 ]; then
         iverilog -g2012 -s highcount_tb -o "$B/highcount" rtl/count.sv sim/highcount_tb.sv
         vvp "$B/highcount"
     fi
-    if [[ -f sim/div_tb.sv ]]; then
-        iverilog -g2012 -s div_tb -o "$B/div_tb" rtl/div.sv sim/div_tb.sv
-        vvp "$B/div_tb"
-    fi
+    if [[ -f sim/div_tb.sv ]]; then bash scripts/div_test.sh; fi
     if [[ -f sim/priv_tb.sv ]]; then
         iverilog -g2012 -s priv_tb -o "$B/priv_tb" rtl/priv.sv sim/priv_tb.sv
         vvp "$B/priv_tb"

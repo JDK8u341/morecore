@@ -10,6 +10,11 @@ module mc_div(
     reg [31:0] divisor,quot,rem;
     reg negative,want_rem,prepare;
     reg [5:0] steps;
+    // Feed the magnitude to the existing subtractor on the prepare
+    // cycle. Rotate the quotient once on entry to also supply bit zero
+    // through the normal shift input. No second wide subtractor is needed.
+    wire [31:0] abs_a=!op[0] && a[31] ? -a : a;
+    wire [31:0] dividend={quot[30:0],quot[31]};
     wire [32:0] trial={rem,quot[31]}-{1'b0,divisor};
     wire [31:0] mag=want_rem ? rem : quot;
     always @(posedge clk) begin
@@ -19,20 +24,21 @@ module mc_div(
             want_rem<=op[1];
             negative<=!op[0] && (op[1] ? a[31] : ((a[31]^b[31]) && b!=0));
             divisor<=!op[0] && b[31] ? -b : b;
-            quot<=!op[0] && a[31] ? -a : a;
-            rem<=0; prepare<=1;
+            quot<={abs_a[0],abs_a[31:1]};
+            rem<={1'b0,abs_a[31:1]}; prepare<=1;
         end else if(prepare) begin
-            // Removing complete zero bytes from the unsigned dividend
-            // does not change the quotient or remainder for nonzero b.
-            // A zero divisor still requires an all-ones quotient.
+            // A zero divisor produces all ones. A magnitude below twice
+            // the divisor needs only one comparison and one subtraction.
             prepare<=0;
-            if(divisor==0) begin rem<=quot; quot<='1; steps<=1; end
-            else if(quot<divisor) begin rem<=quot; quot<=0; steps<=1; end
-            else if(!(|quot[31:4])) begin quot<={quot[3:0],28'd0}; steps<=5; end
-            else if(!(|quot[31:8])) begin quot<={quot[7:0],24'd0}; steps<=9; end
-            else if(!(|quot[31:16])) begin quot<={quot[15:0],16'd0}; steps<=17; end
-            else if(!(|quot[31:24])) begin quot<={quot[23:0],8'd0}; steps<=25; end
-            else steps<=33;
+            rem<=0;
+            if(divisor==0) begin rem<=dividend; quot<='1; steps<=1; end
+            else if(trial[32]) begin rem<=dividend; quot<=0; steps<=1; end
+            else if({1'b0,dividend[31:1]}<divisor) begin rem<=trial[31:0]; quot<=1; steps<=1; end
+            else if(!(|dividend[31:4])) begin quot<={dividend[3:0],28'd0}; steps<=5; end
+            else if(!(|dividend[31:8])) begin quot<={dividend[7:0],24'd0}; steps<=9; end
+            else if(!(|dividend[31:16])) begin quot<={dividend[15:0],16'd0}; steps<=17; end
+            else if(!(|dividend[31:24])) begin quot<={dividend[23:0],8'd0}; steps<=25; end
+            else begin quot<=dividend; steps<=33; end
         end else if(steps!=0) begin
             steps<=steps-1;
             if(steps==1) begin result<=negative ? -mag : mag; done<=1; end
@@ -41,54 +47,5 @@ module mc_div(
                 quot<={quot[30:0],!trial[32]};
             end
         end
-    end
-endmodule
-
-// One fair division engine serves two adjacent four-hart clusters.
-// Register the two local 4:1 muxes before the final operand selection.
-module mc_cluster_div(
-    input wire clk,reset,
-    input wire grant,
-    input wire [7:0] pending,
-    input wire [527:0] operands,
-    output reg [7:0] reply,
-    output reg [31:0] result
-);
-    localparam PICK=0,SELECT=1,START=2,WAITING=3,RELEASE=4,CHOOSE=5;
-    reg [2:0] state;
-    reg [7:0] owner,mask;
-    wire [7:0] candidates=|(pending & mask) ? pending & mask : pending;
-    wire [7:0] chosen=candidates & (~candidates+1'b1);
-    (* keep="yes" *) wire [1:0] lane;
-    assign lane={|(owner & 8'hcc),|(owner & 8'haa)};
-    reg [65:0] args,lo,hi;
-    wire done;
-    wire [31:0] value;
-    mc_div divider(.clk(clk),.reset(reset),.start(state==START),
-        .a(args[31:0]),.b(args[63:32]),.op(args[65:64]),.done(done),.result(value));
-    always @(posedge clk) begin
-        if(grant) reply<=0;
-        if(reset) begin state<=PICK; mask<='1; owner<=0; reply<=0; end
-        else case(state)
-          PICK: if(|pending) begin
-              owner<=chosen; mask<=~(chosen | (chosen-1'b1)); state<=SELECT;
-          end
-          SELECT: begin
-              case(lane)
-                0: begin lo<=operands[0+:66]; hi<=operands[264+:66]; end
-                1: begin lo<=operands[66+:66]; hi<=operands[330+:66]; end
-                2: begin lo<=operands[132+:66]; hi<=operands[396+:66]; end
-                3: begin lo<=operands[198+:66]; hi<=operands[462+:66]; end
-              endcase
-              state<=CHOOSE;
-          end
-          CHOOSE: begin args<=|owner[7:4] ? hi : lo; state<=START; end
-          START: state<=WAITING;
-          WAITING: if(done) begin
-              result<=value; reply<=owner; state<=RELEASE;
-          end
-          RELEASE: if(!( |(pending & owner))) state<=PICK;
-          default: state<=PICK;
-        endcase
     end
 endmodule
