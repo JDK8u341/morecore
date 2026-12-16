@@ -77,7 +77,10 @@ b=reports/board/retest   # 日志以 retest-verify.log、retest-h100.log 和 ret
 python3 scripts/score.py --require 1027 --clock "$b-verify.log" --csv /tmp/mc.csv \
   "$b-verify.log" "$b-h100.log" "$b-h25.log"
 python3 scripts/mulscore.py "$b-verify.log"
+python3 scripts/fdscore.py "$b-verify.log"
 ```
+
+当运行包、实现报告、两种节拍和裸机日志齐备时，执行 `python3 scripts/results.py retest --publish`。脚本核对固件 SHA-256 和完整验收记录，生成本地 `docs/RESULTS.md` 与 `docs/measurements/` 下的两张纯数字表。发布这些表后可在任意机器上用 `python3 scripts/evidence.py` 复算全部轮次，无需 Vivado 或开发板。
 
 脚本检查每个进程的 CPU 编号、最终校验、共同运行区间和时长。每个进程的计时必须至少两秒，所有处理器必须有共同重叠区间。Linux 用 CLOCK_MONOTONIC_RAW，ARM 同时记录外部时间。裸机按 PL 周期计数并用 ARM 实测频率换算。禁用 LTO、函数内联和跨过程常量传播，保留常规字符串函数与独立编译单元。多核分数使用完整的墙钟跨度，单线程、裸机和 Linux 结果分列。基准程序显示到小数点后三位时截断，脚本依据原始时间戳复算并四舍五入。
 

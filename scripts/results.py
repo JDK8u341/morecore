@@ -12,6 +12,7 @@ from implementation import implementation
 from score import linux, bare, check
 from mulscore import measure
 from fdscore import measure as measure_fpu
+from evidence import export
 
 root=Path(__file__).resolve().parents[1]
 
@@ -74,6 +75,7 @@ def report(name):
     if (pkg/"images"/f"fdrate-{n}-4096.bin").is_file():
         values["fma"]=measure_fpu(v,n)
     values["recall"]="RECALL ALL PASS" in v
+    values["pipe"]="PIPE QEMU ALL PASS" in v
     return values
 
 def render(v):
@@ -98,15 +100,17 @@ def render(v):
         "这是跨平台的多核总吞吐比较，单进程成绩单列。两种内核的 CPU 和计时源频率相同。25 Hz 配置降低了调度中断开销，调度节拍更粗。",
         "", "## 硬件验证", "", f"- PL DDR 逐字写入回读 256 MiB。RV32M 全核共 {n*11556*8:,} 项结果，移位共 {n*61440:,} 项结果。",
         f"- 原生 F/D 测试每核 66,000 个用例，全核共 {n*66000:,} 个。对比 Berkeley SoftFloat 的结果位和异常标志。",
-        f"- 每核运行 64 组混合整数指令，各重复 16 次，对照 QEMU 的寄存器和内存快照，共校验 {n*16384:,} 字节。",
         f"- 乘法吞吐测试使用 8 条独立运算链，每核每周期 {float(re.search(r'([.0-9]+) MUL per',v['rate'])[1]):.4f} 条，全机每秒 {float(re.search(r'([.0-9]+) GMUL/s',v['rate'])[1])*10:.2f} 亿条。",
         f"- Linux 运行 {n*2} 个并行任务，覆盖共享内存、浮点上下文、原子同步、虚拟内存映射、写时复制、环回网络和文件系统重新挂载。","",
         "## 核验文件","",
-        f"- [资源](../reports/{run}/utilization.rpt) · [时序](../reports/{run}/timing.rpt) · [CDC](../reports/{run}/cdc.rpt) · [DRC](../reports/{run}/drc.rpt)",
-        f"- [DDR 与裸机](../reports/board/{name}-verify.log) · [100 Hz](../reports/board/{name}-h100.log) · [25 Hz](../reports/board/{name}-h25.log)",
-        f"- [100 Hz 逐轮表](../reports/board/{name}-h100.csv) · [25 Hz 逐轮表](../reports/board/{name}-h25.csv)","",
+        "从项目根目录执行 `python3 scripts/evidence.py` 可按[逐核起止时间](measurements/workers.csv)重算[逐轮结果](measurements/trials.csv)。"
+        "裸机记录的 tick_hz 为 0，起止时间单位是 CPU 周期。Linux 记录为纳秒。每轮要求所有核有共同运行区间，且每核至少运行两秒。","",
+        f"配套本地源码包的 `reports/{run}/` 保存资源、时序、CDC 和 DRC 报告，"
+        f"`reports/board/{name}-*.log` 保存板上验收原始记录。","",
         f"位流 SHA-256 为 `{info['bitstream_sha256']}`。",""])
     pos=lines.index("## 核验文件")-1
+    if v.get("pipe"):
+        lines.insert(pos,f"- 每核运行 64 组混合整数指令，各重复 16 次，对照 QEMU 的寄存器和内存快照，共校验 {n*16384:,} 字节。")
     if v.get("recall"):
         lines.insert(pos,"- 64 轮同组脏行交叉读写通过。先后核对本核写入的数据和其他核心持有的数据。")
     if "fma" in v:
@@ -122,5 +126,6 @@ if __name__=="__main__":
     v=report(a.name)
     (root/"reports"/(a.name+"-result.json")).write_text(json.dumps(v,indent=2)+"\n")
     if a.publish:
+        export(root/"docs/measurements",a.name,v,root/"reports/board")
         (root/"docs/RESULTS.md").write_text(render(v),encoding="utf-8")
     print(v["name"],v["linux"])
