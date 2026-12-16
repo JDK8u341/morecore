@@ -15,7 +15,7 @@ cd "$out"
 "$B/fptest/Vmc_fpu" "$rounds" fpops.dat fpvec.dat
 [[ $(stat -c%s fpops.dat) -eq $((rounds*33*8)) ]]
 [[ $(stat -c%s fpvec.dat) -eq $((rounds*33*40)) ]]
-echo "SoftFloat hardware vectors: $N harts x $((rounds*33)) operations, result bits and all five flags"
+echo "SoftFloat hardware vectors: $N harts x $((rounds*33)) operations, result bits, rounding mode and all five flags"
 ${CROSS_COMPILE}gcc -Os -static -ffreestanding -nostdlib -mabi=ilp32 -DFP_ORACLE \
   -march=rv32imafd_zicsr_zifencei -Wl,--build-id=none,-T,"$MC/sw/bare.ld" -DHARTS="$N" \
   "$MC/sw/mcheck.S" -o fpboard.elf

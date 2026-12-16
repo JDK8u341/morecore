@@ -73,6 +73,20 @@ wait_start:
     li t0,0x6000
     csrs sstatus,t0
     la s7,ops
+    // Rotate the starting record by hart. Simultaneous requests can
+    // now differ in opcode, precision, rounding mode and operands.
+    // Each hart still executes the entire table exactly once.
+    mv s9,a1
+    sub t0,a2,a1
+    li t1,40*HARTS
+    divu t0,t0,t1
+    mul t0,t0,tp
+    slli t1,t0,3
+    add s7,s7,t1
+    slli t0,t0,5
+    add t1,t1,t0
+    add a1,a1,t1
+    mv s10,a1
     li s8,0x8a100000
     slli t1,tp,6
     add s8,s8,t1
@@ -84,8 +98,8 @@ wait_start:
     andi t6,t5,224
     fscsr t6
     jalr ra,0(s7)
-    frflags t4
-    andi t2,t5,31
+    frcsr t4
+    andi t2,t5,255
     bne t4,t2,failed
     andi t5,t5,256
     bnez t5,4f
@@ -128,6 +142,15 @@ wait_start:
     addi a1,a1,40
 #endif
     bltu a1,a2,1b
+#ifdef FP_ORACLE
+    // Wrap once to visit the prefix skipped above. After the second
+    // range the endpoints are identical and execution falls through.
+    mv a1,s9
+    mv a2,s10
+    mv s10,s9
+    la s7,ops
+    bltu a1,a2,1b
+#endif
 #ifdef HARTS
     addi s6,s6,64
     amoor.w.aqrl zero,s4,(s6)
