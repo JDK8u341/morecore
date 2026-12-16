@@ -8,55 +8,69 @@ module bridge_tb;
     wire running;
     always #5 clk=~clk;
     always #3.07 core_clk=~core_clk;
-    wire [27:0] awaddr,araddr;
-    wire awvalid,arvalid,wvalid,bready,rready,wlast;
+    wire [26:0] app_addr;
+    wire [2:0] app_cmd;
+    wire app_en,app_wdf_wren;
+    wire [127:0] app_wdf_data;
     reg [31:0] lfsr=32'h41aecafe;
-    reg aw_seen=0,bvalid=0,rvalid=0,reading=0;
-    reg [2:0] nwrite=0;
-    reg [1:0] nread=0;
-    wire awready=lfsr[1] && !aw_seen && !bvalid;
-    wire arready=lfsr[2] && !reading;
-    wire wready=lfsr[5] && nwrite<4;
-    wire rlast=nread==3;
-    reg [1:0] bresp=0;
-    wire [1:0] resp=0;
-    wire [3:0] bid=0,readid=0;
-    wire [127:0] wbus;
+    wire app_rdy=lfsr[1] && lfsr[8];
+    wire app_wdf_rdy=lfsr[5];
+    reg app_rd_data_valid=0,app_rd_data_end=1;
     reg [127:0] rbus;
-    reg [511:0] dram[0:32767],wline;
-    reg [14:0] wp,rp;
-    integer early_w=0,early_aw=0,dirty_lines=0,lane;
+    reg [511:0] dram[0:32767];
+    reg [127:0] held_data,last_data;
+    reg [29:0] stalled_cmd;
+    reg data_waiting=0,hold_w=0,hold_c=0;
+    reg [16:0] pending[0:7];
+    reg [2:0] wp=0,rp=0;
+    integer data_first=0,together=0,dirty_lines=0,lane,n;
+    reg [1:0] seq=0;
+    reg [21:0] last_line;
     mc_bridge #(.N(2)) dut(.*);
+    wire wfire=app_wdf_wren && app_wdf_rdy;
+    wire [127:0] write_beat=data_waiting ? held_data : app_wdf_data;
     always @(posedge clk) begin
         lfsr<={lfsr[30:0],lfsr[31]^lfsr[21]^lfsr[1]^lfsr[0]};
-        if(awvalid && awready) begin
-            aw_seen<=1; wp<=awaddr[20:6];
-            if(!nwrite && !wready) early_aw<=early_aw+1;
+        if(hold_w && (!app_wdf_wren || app_wdf_data!==last_data)) $fatal(1,"unstable write");
+        if(hold_c && (!app_en || {app_cmd,app_addr}!==stalled_cmd)) $fatal(1,"unstable command");
+        hold_w<=app_wdf_wren && !app_wdf_rdy;
+        hold_c<=app_en && !app_rdy;
+        stalled_cmd<={app_cmd,app_addr}; last_data<=app_wdf_data;
+        if(wfire) begin
+            if(data_waiting) $fatal(1,"write FIFO overrun");
+            held_data<=app_wdf_data; data_waiting<=1;
         end
-        if(wvalid && wready) begin
-            if(wlast!==(nwrite==3)) $fatal(1,"bad WLAST");
-            if(!aw_seen && !awready && !nwrite) early_w<=early_w+1;
-            wline[nwrite*128+:128]<=wbus; nwrite<=nwrite+1;
+        if(app_en && app_rdy) begin
+            if(app_addr[4:0]!=={seq,3'd0}) $fatal(1,"bad BL8 address %x",app_addr);
+            if(|seq && app_addr[26:5]!==last_line) $fatal(1,"line discontinuity");
+            last_line<=app_addr[26:5]; seq<=seq+1;
+            case(app_cmd)
+              0: begin
+                  if(!data_waiting && !wfire) $fatal(1,"write without data");
+                  data_waiting<=0;
+                  if(data_waiting) data_first<=data_first+1;
+                  else together<=together+1;
+                  dram[app_addr[19:5]][seq*128+:128]<=write_beat;
+                  if(running && app_addr[15:5]=='h100) begin
+                      for(n=0;n<4;n=n+1) begin
+                          lane=4*seq+n;
+                          if(write_beat[n*32+:32]!==({11'h400,app_addr[19:5],lane[3:0],2'b0} ^ 32'h76e91bc5))
+                              $fatal(1,"dirty line %x lane %d mismatch",app_addr,lane);
+                      end
+                      if(seq==3) dirty_lines<=dirty_lines+1;
+                  end
+              end
+              1: begin
+                  if(wp+3'd1==rp) $fatal(1,"read FIFO overrun");
+                  pending[wp]<=app_addr[19:3]; wp<=wp+1;
+              end
+              default: $fatal(1,"unexpected command");
+            endcase
         end
-        if(aw_seen && nwrite==4 && lfsr[13]) begin
-            dram[wp]<=wline; bvalid<=1;
-            if(running && !bvalid && wp[10:0]=='h100) begin
-                for(lane=0;lane<16;lane=lane+1)
-                    if(wline[lane*32+:32]!==({11'h400,wp,lane[3:0],2'b0} ^ 32'h76e91bc5))
-                        $fatal(1,"dirty line writeback %x lane %d mismatch",wp,lane);
-                dirty_lines<=dirty_lines+1;
-            end
-        end
-        if(bvalid && bready) begin bvalid<=0; aw_seen<=0; nwrite<=0; end
-        if(arvalid && arready) begin
-            rp<=araddr[20:6]; reading<=1; nread<=0;
-        end
-        if(reading && !rvalid && lfsr[11]) begin
-            rbus<=dram[rp][nread*128+:128]; rvalid<=1;
-        end
-        if(rready && rvalid) begin
-            rvalid<=0; nread<=nread+1;
-            if(rlast) reading<=0;
+        app_rd_data_valid<=0;
+        if(rp!=wp && lfsr[10]) begin
+            rbus<=dram[pending[rp][16:2]][pending[rp][1:0]*128+:128];
+            app_rd_data_valid<=1;rp<=rp+1;
         end
     end
 
@@ -105,8 +119,8 @@ module bridge_tb;
             expect_word={image[j+3],image[j+2],image[j+1],image[j]};
             if(word!==expect_word) $fatal(1,"page mismatch %x got=%x ref=%x",j,word,expect_word);
         end
-        if(!early_aw || !early_w) $fatal(1,"insufficient AXI coverage");
-        $display("GP0 page readback passed. AW-first %d W-first %d",early_aw,early_w);
+        if(!data_first || !together) $fatal(1,"insufficient MIG coverage");
+        $display("GP0 readback passed. Data-first %d simultaneous %d",data_first,together);
         put(4,4);
         forever begin
             get(16,word);
@@ -120,9 +134,9 @@ module bridge_tb;
                 $display("L2 dirty writebacks verified %d",dirty_lines);
                 get(12,word); if(word!==3) $fatal(1,"online mask %x",word);
                 put(4,8); idle(); repeat(32) @(negedge clk);
-                bresp=2; put(4,1);
+                app_rd_data_end=0; put(4,2);
                 repeat(200) @(negedge clk);
-                get(4,word); if(!word[4]) $fatal(1,"BRESP missing");
+                get(4,word); if(!word[4]) $fatal(1,"bad burst missing");
                 $display("BRIDGE PASS"); $finish;
             end
         end

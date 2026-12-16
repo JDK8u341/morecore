@@ -11,7 +11,7 @@ manifest = [f"dir /{p} 0755 0 0" for p in
 manifest += [f"file /bin/busybox {images}/busybox 0755 0 0",
              "slink /bin/sh busybox 0777 0 0", f"file /init {root}/sw/init 0755 0 0",
              "nod /dev/console 0600 0 0 c 5 1","nod /dev/null 0666 0 0 c 1 3"]
-for prog in ("smpcheck","dhrystone","fpcheck","vmcheck","clockcheck","fpbench"):
+for prog in ("smpcheck","dhrystone","fpcheck","vmcheck","clockcheck","fpbench","handoff"):
     if (images/prog).exists():
         manifest.append(f"file /bin/{prog} {images}/{prog} 0755 0 0")
 path = build / "cpio.list"

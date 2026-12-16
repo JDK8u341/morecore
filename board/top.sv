@@ -67,27 +67,21 @@ module mc_top #(parameter N=26) (
         .M_AXI_GP0_BREADY(bready), .M_AXI_GP0_BVALID(bvalid)
     );
 
-    wire [27:0] d_awaddr, d_araddr;
-    wire [127:0] d_read, d_write;
-    wire [3:0] d_rid, d_bid;
-    wire [1:0] d_rresp, d_bresp;
-    wire d_arvalid, d_arready, d_rvalid, d_rready, d_rlast;
-    wire d_awvalid, d_awready, d_wvalid, d_wready, d_wlast, d_bvalid, d_bready;
-
+    wire [26:0] app_addr;
+    wire [2:0] app_cmd;
+    wire [127:0] rbus,app_wdf_data;
+    wire app_en,app_wdf_wren,app_rdy,app_wdf_rdy,app_rd_data_valid,app_rd_data_end;
     mc_bridge #(.N(N)) bridge(
-        .araddr(d_araddr), .arvalid(d_arvalid), .arready(d_arready),
-        .readid(d_rid), .resp(d_rresp), .rbus(d_read), .rlast(d_rlast),
-        .rvalid(d_rvalid), .rready(d_rready),
-        .awaddr(d_awaddr), .awvalid(d_awvalid), .awready(d_awready),
-        .wlast(d_wlast), .wbus(d_write), .wvalid(d_wvalid), .wready(d_wready),
-        .bid(d_bid), .bresp(d_bresp), .bvalid(d_bvalid), .bready(d_bready),
+        .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en), .app_rdy(app_rdy),
+        .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_rdy(app_wdf_rdy),
+        .rbus(rbus), .app_rd_data_valid(app_rd_data_valid), .app_rd_data_end(app_rd_data_end),
         .clk(clk), .reset(reset), .core_clk(core_clk), .calib(calib), .running(running),
         .read(read), .ra(ra), .rd(rd), .commit(commit), .wa(wa), .wd(wd)
     );
 
-    // INCR bursts of four 128-bit beats transfer one 64-byte line.
+    // x16 DDR3, 4:1 UI clock ratio, BL8, strict command ordering.
     mig_7series_0 dram(
-        .sys_clk_i(ref_clk), .sys_rst(locked), .aresetn(memory_ready),
+        .sys_clk_i(ref_clk), .sys_rst(locked),
         .ui_clk(clk), .ui_clk_sync_rst(ui_reset), .init_calib_complete(calib),
         .app_ref_req(1'b0), .app_zq_req(1'b0), .app_sr_req(1'b0),
         .ddr3_ck_p(ddr3_ck_p), .ddr3_ck_n(ddr3_ck_n), .ddr3_cke(ddr3_cke),
@@ -95,16 +89,10 @@ module mc_top #(parameter N=26) (
         .ddr3_dqs_p(ddr3_dqs_p), .ddr3_dqs_n(ddr3_dqs_n), .ddr3_dq(ddr3_dq),
         .ddr3_dm(ddr3_dm), .ddr3_addr(ddr3_addr), .ddr3_ba(ddr3_ba),
         .ddr3_cas_n(ddr3_cas_n), .ddr3_ras_n(ddr3_ras_n), .ddr3_we_n(ddr3_we_n),
-        .s_axi_araddr(d_araddr), .s_axi_arvalid(d_arvalid), .s_axi_arready(d_arready),
-        .s_axi_arlen(8'd3), .s_axi_arburst(2'd1), .s_axi_arsize(3'd4), .s_axi_arid(4'd0),
-        .s_axi_arcache(4'd3), .s_axi_arqos(4'd0), .s_axi_arprot(3'd0), .s_axi_arlock(1'b0),
-        .s_axi_rid(d_rid), .s_axi_rresp(d_rresp), .s_axi_rdata(d_read),
-        .s_axi_rvalid(d_rvalid), .s_axi_rready(d_rready), .s_axi_rlast(d_rlast),
-        .s_axi_awaddr(d_awaddr), .s_axi_awvalid(d_awvalid), .s_axi_awready(d_awready),
-        .s_axi_awlen(8'd3), .s_axi_awburst(2'd1), .s_axi_awsize(3'd4), .s_axi_awid(4'd0),
-        .s_axi_awcache(4'd3), .s_axi_awqos(4'd0), .s_axi_awprot(3'd0), .s_axi_awlock(1'b0),
-        .s_axi_wstrb(16'hffff), .s_axi_wdata(d_write), .s_axi_wlast(d_wlast),
-        .s_axi_wready(d_wready), .s_axi_wvalid(d_wvalid),
-        .s_axi_bid(d_bid), .s_axi_bresp(d_bresp), .s_axi_bready(d_bready), .s_axi_bvalid(d_bvalid)
+        // One physical rank. Address bits 26:0 select a 16-bit word.
+        .app_addr({1'b0,app_addr}), .app_cmd(app_cmd), .app_en(app_en), .app_rdy(app_rdy),
+        .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_rdy(app_wdf_rdy),
+        .app_wdf_mask(16'b0), .app_wdf_end(app_wdf_wren),
+        .app_rd_data(rbus), .app_rd_data_valid(app_rd_data_valid), .app_rd_data_end(app_rd_data_end)
     );
 endmodule

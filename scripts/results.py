@@ -83,6 +83,8 @@ def report(name):
             "linux":rows,"max_temp_sample":max(temp,default=None),"hardware":info}
     if (pkg/"images"/f"fdrate-{n}-4096.bin").is_file():
         values["fma"]=measure_fpu(v,n)
+    handoff=f"HANDOFF PASS {n} CPUs, {4096*n} messages, {4096*n*64} words"
+    values["handoff"]=all(handoff in log for log in logs)
     values["returns"]="RETURNS IRQ ALL PASS" in v
     values["recall"]="RECALL ALL PASS" in v
     values["pipe"]="PIPE QEMU ALL PASS" in v
@@ -119,6 +121,8 @@ def render(v):
         f"`reports/board/{name}-*.log` 保存板上验收原始记录。","",
         f"位流 SHA-256 为 `{info['bitstream_sha256']}`。",""])
     pos=lines.index("## 核验文件")-1
+    if v.get("handoff"):
+        lines.insert(pos,f"- 两种内核均通过全核缓存一致性测试。每种配置传递 {n*4096:,} 条消息，逐字核对 {n*4096*64:,} 个 32 位字。")
     if v.get("returns"):
         lines.insert(pos,"- 每核完成 256 轮嵌套调用，核对返回路径和栈指针，所有核心都处理了定时中断。")
     if v.get("pipe"):

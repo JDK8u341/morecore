@@ -8,14 +8,12 @@ module mc_bridge #(parameter N=26)(
     input wire [31:0] wd,
     output reg [31:0] rd,
     output wire running,
-    output wire [27:0] awaddr,araddr,
-    output wire awvalid,arvalid,wvalid,bready,rready,
-    input wire awready,arready,wready,bvalid,rvalid,rlast,
-    input wire [1:0] bresp,resp,
-    input wire [3:0] bid,readid,
+    output wire [26:0] app_addr,
+    output wire [2:0] app_cmd,
+    output wire app_en,app_wdf_wren,
+    output wire [127:0] app_wdf_data,
     input wire [127:0] rbus,
-    output wire [127:0] wbus,
-    output wire wlast
+    input wire app_rdy,app_wdf_rdy,app_rd_data_valid,app_rd_data_end
 );
     wire command=commit && wa==4;
     reg enable=0,linux_boot=0;
@@ -114,15 +112,15 @@ module mc_bridge #(parameter N=26)(
           default: state<=IDLE;
         endcase
     end
-    mc_line_axi port(
+    mc_line_ui port(
         .clk(clk),.reset(reset),.start(enable ? request : state==ISSUE),
         .store(enable ? payload[22] : upload),.addr(enable ? payload[21:0] : {page,line}),
         .data_in(enable ? core_data : host_data),.ram_write(ram_write),
         .ram_enable(ram_enable),.ram_index(ram_index),
-        .done(done),.error(error),.awaddr(awaddr),.araddr(araddr),
-        .awvalid(awvalid),.arvalid(arvalid),.wvalid(wvalid),.bready(bready),.rready(rready),
-        .awready(awready),.arready(arready),.wready(wready),.bvalid(bvalid),.rvalid(rvalid),.rlast(rlast),
-        .bresp(bresp),.resp(resp),.bid(bid),.readid(readid),.wbus(wbus),.wlast(wlast));
+        .done(done),.error(error),
+        .app_addr(app_addr),.app_cmd(app_cmd),.app_en(app_en),.app_rdy(app_rdy),
+        .app_wdf_data(app_wdf_data),.app_wdf_wren(app_wdf_wren),.app_wdf_rdy(app_wdf_rdy),
+        .app_rd_data_valid(app_rd_data_valid),.app_rd_data_end(app_rd_data_end));
 
     wire [7:0] tx,rx,ch;
     wire full,empty,rx_full,rx_empty,tx_b,rx_b,rx_wr_b,tx_rd_b;

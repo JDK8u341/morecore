@@ -29,7 +29,7 @@ _start:
     li t3,-28
     bne t2,t3,fail
 #ifdef L2_WRITEBACK
-    /* Exercise all four AXI beats of each dirty victim. 128 KiB stride
+    /* Exercise all four DDR transfers of each dirty victim. 128 KiB stride
        forces the same L1 and L2 sets, outside the upload page. */
     li s2,0x80004000
     li s3,0x20000

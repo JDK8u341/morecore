@@ -55,6 +55,25 @@ for i in range(blocks):
             print("jal x30,2f" if kind==22 else "jalr x30,12(x29)")
             print(f"addi {d},{d},1\n2: sub x31,x30,x29\nadd {d},{a},x31")
         prev = d
+    # Access one BRAM row through different registers, with byte,
+    # halfword and word writes followed immediately by dependent reads.
+    # Mismatched displacements include unaligned bases with aligned EAs.
+    for shift,store,load,width in [(0,"sw","lw",4),(1,"sb","lw",1),
+                                   (-3,"sh","lhu",2),(7,"sw","lb",4),
+                                   (2,"sb","lbu",1),(9,"sh","lw",2)]:
+        base=4*r.randrange(32)
+        store_offset=base+width*r.randrange(4//width)
+        read_offset=base if load=="lw" else store_offset
+        print(f"addi x29,sp,{shift}")
+        print(f"{store} {pick()},{store_offset}(sp)")
+        dest=pick()
+        print(f"{load} {dest},{read_offset-shift}(x29)")
+        print(f"xor {dest},{dest},{pick()}")
+    if i>=16:
+        # Same BRAM row on different physical pages. Both records
+        # have been initialized and neither access can run out of bounds.
+        print("li x29,-4096\nadd x29,x29,sp")
+        print(f"sw {pick()},64(sp)\nlw {pick()},64(x29)")
     print("addi x28,x28,-1\nbnez x28,1b")
     for k,reg in enumerate(regs):
         print(f"sw {reg},{128+4*k}(sp)")

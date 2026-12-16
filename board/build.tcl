@@ -22,7 +22,7 @@ set_param general.maxThreads 6
 create_project -in_memory -part xc7z020clg484-2
 set_property XPM_LIBRARIES {XPM_CDC XPM_FIFO XPM_MEMORY} [current_project]
 foreach ip {rv_ps clk_wiz_0 mig_7series_0} {
-    read_ip $root/build/vivado/mc/mc.srcs/sources_1/ip/$ip/$ip.xci
+    read_ip $root/build/vivado_n/mc/mc.srcs/sources_1/ip/$ip/$ip.xci
 }
 read_verilog -sv [glob $design/rtl/*.sv]
 read_verilog -sv [glob $design/board/*.sv]

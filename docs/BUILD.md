@@ -28,7 +28,7 @@ N=$N bash scripts/boot_sim.sh
 
 运行包将 `Image-25` 与 `mcN.dtb` 配对，保留前约 40% 的 CPU 承担常规系统工作。`Image` 与 `mcN-100.dtb` 配对，保留前两个 CPU。其余 CPU 使用 `nohz_full`。N 为实际核数。可在 PL 检查 `cat /proc/cmdline`、`cat /sys/devices/system/cpu/nohz_full` 和 `cat /proc/interrupts`。
 
-完整启动仿真用 Verilator 运行 CPU、缓存和 Linux。外部内存采用按整行应答的同步模型。另用 Icarus Verilog 的 `bash scripts/bridge_test.sh` 检查 GP0 分页、异步时钟、AXI 独立握手和背压、脏行逐字回写与读回、双核启动、BRESP 错误。真实 MIG、布线和物理存储须在板上复测。
+完整启动仿真用 Verilator 运行 CPU、缓存和 Linux。外部内存采用按整行应答的同步模型。另用 Icarus Verilog 的 `bash scripts/bridge_test.sh` 检查 GP0 分页、异步时钟、MIG 用户口的命令与写数据独立背压、脏行逐字回写与读回、双核启动、读突发结束标志缺失时的错误报告。可在设置 `VIVADO_VERILOG` 后用 `SIM_DSP=1 bash scripts/bridge_test.sh` 覆盖 DSP48E1 原语。使用 `bash scripts/ui_proof.sh` 运行 Yosys 时序归纳证明。模型允许两个通道分别停顿，假定每个已接受的读命令按序返回一拍数据。另有读写均完成的覆盖测试。真实 MIG、布线和物理存储须在板上复测。
 
 运行 `source scripts/env.sh` 后，可用 `"$B/bin/mc-gcc" -O2 hello.c -o hello` 交叉编译独立程序。工具会选择 RV32IMAFD、ilp32d 和静态 musl。用 `qemu-riscv32 ./hello` 做基本软件检查，再通过 Notebook 的 `mc.put()` 传入 PL 内存，例如 `mc.put(open('hello','rb').read(), 'hello')` 和 `print(mc.run('chmod 755 /tmp/hello && /tmp/hello'))`。该路径适合小程序。传入较大程序可在 `scripts/images.py` 的文件列表中添加文件，再重建 initramfs 和 DTB。
 
@@ -45,8 +45,13 @@ python3 scripts/import_mig.py /path/to/ch32_ac880_ddr_test
 ```powershell
 $harts = ((Select-String -Path BUILD.txt -Pattern '^N=[0-9]+$').Line -split '=')[1]
 vivado -mode batch -source board/ip.tcl
+if ($LASTEXITCODE -ne 0) {throw "IP generation failed"}
+wsl.exe -d Ubuntu-22.04 -- python3 scripts/check_mig.py
+if ($LASTEXITCODE -ne 0) {throw "MIG verification failed"}
 vivado -mode batch -source board/build.tcl -tclargs $harts rebuilt
 ```
+
+`ip.tcl` 在 `build/vivado_n/` 下生成原生用户接口，保留原配置文件。检查脚本对比生成的 MIG 配置、RTL 参数、端口位宽和顶层连线。
 
 `build.tcl` 在 `build/运行名/source` 冻结该次综合的 RTL、Tcl、约束和 MIG 配置。顶层包括 PS、GP0、时钟、MIG 和全部处理器。布线完成后生成 `reports/运行名`，建立或保持时间为负时不生成交付位流。在 WSL 中复核并打包。
 
@@ -72,7 +77,9 @@ sudo python3 -u qualify.py --tick 100 --repeat 15 --stress --single | tee linux1
 
 测试完成后 PL Linux 保持运行。通过 `sudo python3 guest.py 'uname -a'` 执行单条命令，或用 `sudo ./mcctl console` 连接。需要再测 25 Hz 时，先在 PL 内正常关机，待 ARM 控制台退出后 `sudo ./mcctl stop`，接着运行 `sudo python3 -u qualify.py --tick 25 --repeat 15 --single | tee linux25.log`。
 
-`--stress` 包含 30 秒的 `clockcheck`。每个核心上的工作进程反复读取本线程和相邻进程的 CPU 时间、原始单调时钟与 RV32 的 `rdtimeh/rdtime`。测试检查读数单调性、CPU 绑定和经过时间，要求每核都观察到硬件时钟低 32 位回绕。在 PL 上可用 `clockcheck 30 166666667` 单独执行。它验证本机计时一致性。物理频率另外用 ARM 单调时钟和 PL 周期计数器交叉测量。
+`--stress` 运行 `handoff 4096`，每个处理器绑定一个线程。每轮每核写入四个缓存行，在另一条缓存行上发布序号，接收核逐字核验后确认。下一轮更换接收核，让每个核心都向其余所有核心发送消息。各线程缓冲区相距 4 KiB，在私有数据缓存中使用相同组索引。发布使用 release 语义，接收使用 acquire 语义，校验数值取决于源核、轮次与字偏移。
+
+`--stress` 还包含 30 秒的 `clockcheck`。每个核心上的工作进程反复读取本线程和相邻进程的 CPU 时间、原始单调时钟与 RV32 的 `rdtimeh/rdtime`。测试检查读数单调性、CPU 绑定和经过时间，要求每核都观察到硬件时钟低 32 位回绕。在 PL 上可用 `clockcheck 30 166666667` 单独执行。它验证本机计时一致性。物理频率另外用 ARM 单调时钟和 PL 周期计数器交叉测量。
 
 ## 独立核算
 
@@ -93,7 +100,7 @@ python3 scripts/fdscore.py "$b-verify.log"
 乘法微基准每个 hart 做 2,048,000 轮，每轮 256 条 MUL，八条独立依赖链。程序用 Python 大整数预先计算结果，并在所有 hart 结束后逐一核对。另用 11,556 对输入测试乘法高低半部及除法、取余，用 320 个操作数各测 32 种移位量和六种指令。浮点向量由 `scripts/fpboard.sh` 生成，含 SoftFloat 预期结果和五位异常标志。板上加载的是原生浮点操作码、输入数据及预期值，每个 hart 从不同的记录开始，走到表尾后绕回表头，把全部用例各执行一遍。每次都检查结果位、舍入模式和五位异常标志，覆盖不同核心同时使用不同精度和舍入模式的情况。架构仿真额外测试保留编码的拒绝行为。
 
 
-`scripts/pipecheck.sh` 把同一段与地址无关的机器码送到 QEMU 和每个硬件核心。默认包含 64 个混合指令块，每块重复 16 次，使用连续读写同一寄存器、字节及半字存取、乘除法、分支和立即消费链接寄存器的跳转。最终每核与 QEMU 比较 16 KiB 快照。可通过 `PIPE_SEED` 指定其他随机种子。
+`scripts/pipecheck.sh` 把同一段与地址无关的机器码送到 QEMU 和每个硬件核心。默认包含 64 个混合指令块，每块重复 16 次，使用连续读写同一寄存器、字节及半字存取、乘除法、分支和立即消费链接寄存器的跳转。每块额外构造两个不同基址寄存器指向同一字、部分字节改写后立即读取，以及两个相距一页的地址映射到同一 BRAM 行的情况。最终每核与 QEMU 比较 16 KiB 快照。可通过 `PIPE_SEED` 指定其他随机种子。
 
 `scripts/returns.sh` 先在关中断状态下让每核测量 256 个固定长度窗口。每个窗口跨过 260 条指令，另有 5 条循环指令。265 与 256 互质，因而覆盖 instret 低字节的每个起始值。窗口包含硬件乘除、访存、原子操作、栅栏和 CSR 读取。每个窗口的计数差都必须严格等于 260。
 
