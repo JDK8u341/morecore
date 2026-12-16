@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Produce an evidence table from a real board run and routed implementation."""
+from pathlib import Path
+import argparse
+import hashlib
+import json
+import re
+import statistics
+import subprocess
+
+from implementation import implementation
+from score import linux, bare, check
+from mulscore import measure
+
+root=Path(__file__).resolve().parents[1]
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def report(name):
+    pkg=root/"release"/name
+    subprocess.run(["sha256sum","--quiet","-c","SHA256SUMS"],cwd=pkg,check=True)
+    info=json.loads((pkg/"implementation.json").read_text())
+    n=info["harts"]
+    run=info["run"]
+    imp=implementation(root/"reports"/run)
+    check(imp["passed"] and all(info[k]==v for k,v in imp.items()),"routed report mismatch")
+    check(info["bitstream_sha256"]==sha(pkg/"morecore.bit"),"bitstream mismatch")
+    def log(suffix):
+        return (root/"reports/board"/(name+"-"+suffix+".log")).read_text(errors="replace")
+    v=log("verify")
+    check(info["bitstream_sha256"] in v,"board bitstream mismatch")
+    for tag in ("DDR FULL PASS","M SMP PASS","ISA PASS","RV32M ALL PASS","SHIFTS ALL PASS",
+                "MULRATE PASS","SV32 ALIAS PASS","DHRY PASS"):
+        check(tag in v and "FAIL" not in v,tag)
+    if (pkg/"images"/f"pipe-{n}.bin").exists():
+        check("PIPE QEMU ALL PASS" in v,"mixed instruction stream")
+    fp=v if "FP ORACLE ALL PASS" in v else log("float")
+    check("FP ORACLE ALL PASS" in fp and "FAIL" not in fp,"F/D oracle")
+    if fp!=v:
+        check(sha(pkg/"images"/f"fpboard-{n}-2000.bin") in fp,"FP vectors")
+    rate=measure(v)
+    clock=float(re.search(r"clock=([.0-9]+) MHz",v)[1])
+    raw=list(bare(v,clock*1e6))
+    check(len(raw)==1 and raw[0][:3]==(n,3000000,"PASS"),"bare-metal benchmark")
+    default=info["default_tick"]
+    rows=[]
+    logs=[]
+    for tick in [default,125-default]:
+        t=log(f"h{tick}")
+        logs.append(t)
+        for marker in (f"Linux qualification, {n} harts, HZ={tick},",
+                       f"Online CPUs 0-{n-1}", "FP PASS ilp32d", f"VM PASS {n} CPUs",
+                       f"SMP PASS ready={n*2}", "Linux qualification complete",
+                       info["bitstream_sha256"], sha(pkg/"images"/f"mc{n}.dtb"),
+                       sha(pkg/"images/initramfs.cpio.gz"),sha(pkg/"images"/("Image" if tick==100 else "Image-25"))):
+            check(marker in t,marker)
+        jobs=list(linux(t))
+        check(all(j[2]=="PASS" and j[1]==3000000 and j[0] in (n,1) for j in jobs),"unvalidated trial")
+        multi=[j[5] for j in jobs if j[0]==n]
+        single=[j[5] for j in jobs if j[0]==1]
+        check(len(multi)==int(re.search(r"(\d+) multicore trials",t)[1]) and single,"incomplete counts")
+        low,mid,high=min(multi),statistics.median(multi),max(multi)
+        stat=dict(tick=tick,count=len(multi),low=low,mid=mid,high=high,single=statistics.median(single))
+        rows.append(stat)
+    check(rows[0]["low"]>1027,"below throughput target")
+    check(any("FS-PASS\n" in t and f"SMP PASS ready={2*n} AMO={n*1024} CAS={n*1024}" in t for t in logs),"stress")
+    temp=list(map(float,re.findall(r"XADC sample ([.\d]+) degC","\n".join(logs))))
+    values={"name":name,"n":n,"run":run,"mhz":clock,"bare":raw[0][-1],"rate":rate,
+            "linux":rows,"max_temp_sample":max(temp,default=None),"hardware":info}
+    return values
+
+def render(v):
+    name,n,run,info=v["name"],v["n"],v["run"],v["hardware"]
+    winner=v["linux"][0]
+    lines=[f"# {n} 核实板验收", "",
+        f"运行包 `{name}.zip`。实现 `{run}`，默认 Linux 调度节拍 {winner['tick']} Hz。"
+        f"板上实测 CPU 时钟 {v['mhz']:.4f} MHz。Linux 6.6.76 显示 CPU 0–{n-1} 全部在线。", "",
+        "| 指标 | 结果 |","|---|---:|",
+        f"| 物理核心数 | {n} |", f"| 建立 / 保持时间裕量 | {info['WNS']:+.3f} / {info['WHS']:+.3f} ns |",
+        f"| LUT / FF | {info['LUT']:,} / {info['FF']:,} |",
+        f"| BRAM36 等效块 / DSP48E1 | {info['BRAM']:g} / {info['DSP']} |",
+        f"| 裸机全核 Dhrystone | {v['bare']:.1f} DMIPS |",
+        f"| Linux 测试日志中最高 XADC 采样值 | {v['max_temp_sample']:.1f} °C |","",
+        "## Linux Dhrystone 2.1","",
+        "| 节拍 | 全核轮数 | 最低 | 中位 | 最高 | 1 个进程 |","|---|---:|---:|---:|---:|---:|"]
+    for r in v["linux"]:
+        lines.append(f"| {r['tick']} Hz | {r['count']} | {r['low']:.1f} | {r['mid']:.1f} | {r['high']:.1f} | {r['single']:.1f} |")
+    lines.extend(["",f"各项分数单位为 DMIPS。每轮全核共 {n*300:,} 万次，"
+        f"按首个开始到最后完成的时间核算。默认配置中位数为 [STM32H743II 的 1027 DMIPS 公开参考值]"
+        f"(https://www.st.com/en/microcontrollers-microprocessors/stm32h743ii.html) 的 {winner['mid']/1027:.2f} 倍。"
+        "这是跨平台的多核总吞吐比较，单进程成绩单列。两种内核的 CPU 和计时源频率相同。25 Hz 配置降低了调度中断开销，调度节拍更粗。",
+        "", "## 硬件验证", "", f"- PL DDR 逐字写入回读 256 MiB。RV32M 全核共 {n*11556*8:,} 项结果，移位共 {n*61440:,} 项结果。",
+        f"- 原生 F/D 测试每核 66,000 个用例，全核共 {n*66000:,} 个。对比 Berkeley SoftFloat 的结果位和异常标志。",
+        f"- 每核运行 64 组混合整数指令，各重复 16 次，对照 QEMU 的寄存器和内存快照，共校验 {n*16384:,} 字节。",
+        f"- 乘法吞吐测试使用 8 条独立运算链，每核每周期 {float(re.search(r'([.0-9]+) MUL per',v['rate'])[1]):.4f} 条，全机每秒 {float(re.search(r'([.0-9]+) GMUL/s',v['rate'])[1])*10:.2f} 亿条。",
+        f"- Linux 运行 {n*2} 个并行任务，覆盖共享内存、浮点上下文、原子同步、虚拟内存映射、写时复制、环回网络和文件系统重新挂载。","",
+        "## 核验文件","",
+        f"- [资源](../reports/{run}/utilization.rpt) · [时序](../reports/{run}/timing.rpt) · [CDC](../reports/{run}/cdc.rpt) · [DRC](../reports/{run}/drc.rpt)",
+        f"- [DDR 与裸机](../reports/board/{name}-verify.log) · [100 Hz](../reports/board/{name}-h100.log) · [25 Hz](../reports/board/{name}-h25.log)",
+        f"- [100 Hz 逐轮表](../reports/board/{name}-h100.csv) · [25 Hz 逐轮表](../reports/board/{name}-h25.csv)","",
+        f"位流 SHA-256 为 `{info['bitstream_sha256']}`。",""])
+    return "\n".join(lines)
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser()
+    p.add_argument("name")
+    p.add_argument("--publish",action="store_true")
+    a=p.parse_args()
+    v=report(a.name)
+    (root/"reports"/(a.name+"-result.json")).write_text(json.dumps(v,indent=2)+"\n")
+    if a.publish:
+        (root/"docs/RESULTS.md").write_text(render(v),encoding="utf-8")
+    print(v["name"],v["linux"])

@@ -1,0 +1,20 @@
+#!/bin/sh
+/bin/busybox --install -s /bin
+export PATH=/bin:/sbin:/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /dev/shm
+hostname morecore
+echo
+uname -a
+echo "Online CPUs $(cat /sys/devices/system/cpu/online)"
+head -4 /proc/meminfo
+echo 'MoreCore Linux ready'
+while true; do
+    setsid cttyhack /bin/sh -i
+    sleep 1
+done

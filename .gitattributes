@@ -5,3 +5,4 @@
 *.dcp binary
 *.zip binary
 *.dtb binary
+*.patch whitespace=-trailing-space,-space-before-tab

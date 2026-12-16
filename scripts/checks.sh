@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+cd "$MC"
+"$B/bin/mc-gcc" -Wall -Wextra -Werror -O2 -march=rv32imafd_zicsr_zifencei \
+    sw/smpcheck.c sw/fpctx.S -o "$B/smpcheck"
+${CROSS_COMPILE}strip -o images/smpcheck "$B/smpcheck"
+"$B/bin/mc-gcc" -Wall -Wextra -Werror -O2 -pthread sw/vmcheck.c -o "$B/vmcheck"
+${CROSS_COMPILE}strip -o images/vmcheck "$B/vmcheck"
+if [ "$MC_ABI" = ilp32d ]; then
+    "$B/bin/mc-gcc" -O2 -frounding-math -fno-math-errno -Wall -Wextra -Werror \
+        sw/fpcheck.c -o "$B/fpcheck"
+    ${CROSS_COMPILE}strip -o images/fpcheck "$B/fpcheck"
+    ${CROSS_COMPILE}objdump -d "$B/fpcheck" > "$B/fpcheck.dis"
+    for op in fmadd.s fmadd.d fsqrt.d fsqrt.s fdiv.d; do
+        grep -q -F "$op" "$B/fpcheck.dis"
+    done
+    qemu-riscv32 images/fpcheck
+fi
+python3 scripts/images.py

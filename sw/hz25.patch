@@ -1,0 +1,27 @@
+SPDX-License-Identifier: GPL-2.0-only
+Add a 25 Hz scheduler option to Linux 6.6.76 for FPGA SMP targets.
+
+--- a/kernel/Kconfig.hz
++++ b/kernel/Kconfig.hz
+@@ -17,6 +17,13 @@
+ 	 per second.
+ 
+ 
++	config HZ_25
++		bool "25 HZ"
++	help
++	  Reduce scheduler tick load on large FPGA SMP systems with slow
++	  shared memory. High resolution timers and the RISC-V timebase
++	  keep their original frequency.
++
+ 	config HZ_100
+ 		bool "100 HZ"
+ 	help
+@@ -52,6 +59,7 @@
+ 
+ config HZ
+ 	int
++	default 25 if HZ_25
+ 	default 100 if HZ_100
+ 	default 250 if HZ_250
+ 	default 300 if HZ_300

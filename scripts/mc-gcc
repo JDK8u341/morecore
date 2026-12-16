@@ -1,0 +1,17 @@
+#!/bin/bash
+set -eu
+abi=${MC_ABI:-ilp32d}
+case "$abi" in
+ ilp32d) arch=rv32imafd_zicsr_zifencei; suffix=d ;;
+ ilp32)  arch=rv32ima_zicsr_zifencei; suffix= ;;
+ *) exit 2 ;;
+esac
+sys=$(cd "$(dirname "$0")/../sysroot$suffix" && pwd)
+cc=riscv64-unknown-linux-gnu-gcc
+opt=(-march="$arch" -mabi="$abi" -mstrict-align -fno-pie -no-pie -static -nostdinc -isystem "$sys/include" -isystem "$($cc -print-file-name=include)")
+for a in "$@"; do
+ case "$a" in
+ -c|-E|-S|-v|-dump*|-print*|-M|-MM|--version|-nostdlib|-r) exec "$cc" "${opt[@]}" "$@" ;;
+ esac
+done
+exec "$cc" "${opt[@]}" -nostdlib "$sys/lib/crt1.o" "$sys/lib/crti.o" -L"$sys/lib" "$@" -Wl,--start-group -lc -lgcc -Wl,--end-group "$sys/lib/crtn.o"
