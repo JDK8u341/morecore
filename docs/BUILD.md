@@ -18,11 +18,13 @@ export MC_MIRROR="$PWD/sources"
 export N=$(sed -n 's/^N=\([0-9]*\)$/\1/p' BUILD.txt)
 export CORE_HZ=$(sed -n 's/^CORE_HZ=\([0-9]*\)$/\1/p' BUILD.txt)
 export JOBS=2
-FP_ROUNDS=500000 bash scripts/rebuild.sh
-N=$N bash scripts/boot_sim.sh
+FP_ROUNDS=50000 bash scripts/rebuild.sh
+N=$N KERNEL=Image32-25 CYCLES=2200000000 bash scripts/boot_sim.sh
 ```
 
-脚本构建内核、musl、BusyBox、硬浮点用户程序、Dhrystone、裸机测试和 DTB。Linux 采用相同的 SMP 镜像和 32 核上限，设备树决定实际在线数量。默认 `Image32` 用 100 Hz 节拍。另一个 `Image32-25` 使用 `sw/hz25.patch` 加入 25 Hz 选项，保持时钟源、timebase-frequency 和基准计时方式相同。降低调度中断频率有利于吞吐量，也会改变交互延迟。
+脚本构建内核、musl、BusyBox、硬浮点用户程序、Dhrystone、裸机测试和 DTB。Linux 支持最多 32 核，设备树决定实际在线数量。运行包默认使用 `Image32-25`，由 `sw/hz25.patch` 加入 25 Hz 选项。调度节拍更粗，可能影响交互延迟。要验证 100 Hz 内核，可将上方仿真命令的 `KERNEL` 改为 `Image32`。两套内核使用相同的时钟源、timebase-frequency 和基准计时方式。
+
+若只需构建实板镜像，使用 `SIM=0 bash scripts/rebuild.sh` 并跳过 `boot_sim.sh`。全核 RTL 启动仿真一般需要数小时。完整构建后用 `"$MC_BUILD/fptest/Vmc_fpu" 1000000` 可复测长浮点对照，包含随机运算、边界值及保留指令编码。
 
 `sw/rv32-vtime.patch` 为本项目的 RV32 配置启用 Linux 通用虚拟 CPU 时间记账，以支持 `CONFIG_NO_HZ_FULL`。这是本地内核改动。RISC-V 架构代码没有直接读写这些任务计时字段，通用 vtime 代码使用序列计数器保护并发读取。升级内核时需要重新核查这一点。两套内核均保留调度器负载均衡、内核定时器和全部在线 CPU。指定的 CPU 只有在满足内核条件时才停止周期节拍，例如仅运行一个用户任务时。
 
@@ -110,7 +112,7 @@ PL Linux 运行期间可改变并发工作进程数，保持物理核数、频�
 sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python -u scale.py --repeat 3 | tee scale.log
 ```
 
-可在命令末尾、管道前列出进程数，例如 `--repeat 3 1 4 8 12 16 18 20`。每个进程绑定一个 CPU，并运行 300 万次 Dhrystone。偶数轮反向测试。ARM 在任务运行期间读取共享控制器的调试寄存器，每次取 24,000 个时间样本。将日志传回项目目录后执行以下命令。
+可在命令末尾、管道前列出进程数。复测[并发曲线](SCALING.md)时使用 `--repeat 3 1 4 8 12 16 17 18 19 20 22 24 26`。每个进程绑定一个 CPU，并运行 300 万次 Dhrystone。偶数轮反向测试。ARM 在任务运行期间读取共享控制器的调试寄存器，每次取 24,000 个时间样本。将日志传回项目目录后执行以下命令。
 
 ```bash
 python3 scripts/scaling.py scale.log --csv scale.csv

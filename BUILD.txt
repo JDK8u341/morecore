@@ -1,8 +1,12 @@
-MoreCore development tree
+MoreCore AC880 Pro
+Package morecore26
+Vivado run probe26
 N=26
 CORE_HZ=166666667
 DEFAULT_HZ=25
+Bitstream SHA256 eb35928718d55fa01a9ab0b2c2ddd246b329ede20b40e9c2f56d00a03b4d2e43
 
-This is a hardware candidate. Verify timing and actual board operation
-after synthesis. Checked results for the previous board run are separate.
-See docs/BUILD.md for prerequisites and exact commands.
+The measured configuration uses the PL DDR3 on AC880 Pro, XC7Z020CLG484-2.
+See docs/RESULTS.md for full-machine Linux measurements.
+See docs/BUILD.md for prerequisites and commands. Check the timing reports
+and clock of each rebuild before loading the new bitstream.
