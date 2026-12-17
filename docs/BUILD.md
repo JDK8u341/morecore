@@ -132,7 +132,7 @@ python3 scripts/fdscore.py "$b-verify.log"
 
 上述 `--require 1027` 逐轮对照 STM32H743II 的公开参考值。项目验收另按默认节拍下全核 Linux 的总分中位数判定，目标为 **2800 DMIPS**。裸机、单进程和另一个节拍的成绩分别统计。保留每轮结果，同时报告达到目标的轮数。
 
-当运行包、实现报告、两种节拍和裸机日志齐备时，执行 `python3 scripts/results.py retest --publish`。脚本核对固件 SHA-256 和完整验收记录，按每轮每个 CPU 的起止时间复算，确认默认节拍达标后才更新 `docs/RESULTS.md` 和 `docs/measurements/` 内的两张数字表。任何机器都可用 Python 3 复核这些表，无需 Vivado 或开发板。
+当运行包、实现报告、两种节拍和裸机日志齐备时，执行 `python3 scripts/results.py retest --publish`。脚本核对固件 SHA-256、时钟、ARM 实测耗时和完整验收记录，按每轮每个 CPU 的起止时间复算。默认节拍下至少完成 15 轮全核测试且中位数达到 2800 DMIPS 后才更新 `docs/RESULTS.md` 和 `docs/measurements/` 内的两张数字表。任何机器都可用 Python 3 复核这些表，无需 Vivado 或开发板。
 
 ```bash
 python3 scripts/evidence.py --accept 25

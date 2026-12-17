@@ -13,7 +13,7 @@ from implementation import implementation
 from score import TARGET_DMIPS, linux, bare, check
 from mulscore import measure
 from fdscore import measure as measure_fpu, linux_samples
-from evidence import accept, export
+from evidence import MIN_TRIALS, accept, export
 
 root=Path(__file__).resolve().parents[1]
 
@@ -83,11 +83,22 @@ def report(name):
             check(marker in t,marker)
         jobs=list(linux(t))
         check(all(j[2]=="PASS" and j[1]==3000000 and j[0] in (n,1) for j in jobs),"unvalidated trial")
+        measured=re.findall(r"^PL cycles=\d+ ARM monotonic=[.\d]+ s clock=([.\d]+) MHz$",t,re.M)
+        check(len(measured)==1 and float(measured[0])>160 and
+              abs(float(measured[0])*1e6/info["timebase"]-1)<0.001,"Linux PL clock")
+        walls=re.findall(r"^DHRY PASS [^\n]+\nHost wall ([.\d]+) s, guest exit 0$",t,re.M)
+        check(len(walls)==len(jobs) and all(0<j[3]<=float(w)*1.01 for j,w in zip(jobs,walls)),
+              "guest intervals or ARM elapsed time")
         multi=[j[5] for j in jobs if j[0]==n]
         single=[j[5] for j in jobs if j[0]==1]
         check(len(multi)==int(re.search(r"(\d+) multicore trials",t)[1]) and single,"incomplete counts")
         low,mid,high=min(multi),statistics.median(multi),max(multi)
         stat=dict(tick=tick,count=len(multi),low=low,mid=mid,high=high,single=statistics.median(single))
+        stat["clock_mhz"]=float(measured[0])
+        stat["full_dynticks"]=re.search(r"nohz_full=([0-9,-]+)",t)[1] if "nohz_full=" in t else None
+        stat["wall_s"]=statistics.median(j[3] for j in jobs if j[0]==n)
+        stat["overlap_s"]=statistics.median(j[4] for j in jobs if j[0]==n)
+        stat["arm_s"]=statistics.median(float(w) for j,w in zip(jobs,walls) if j[0]==n)
         stat["at_target"]=sum(d>=TARGET_DMIPS for d in multi)
         samples=list(linux_samples(t))
         if samples:
@@ -99,7 +110,7 @@ def report(name):
     check(any(f"CLOCK PASS {n} CPUs over 30 s" in t for t in logs),"clock stress")
     temp=list(map(float,re.findall(r"XADC sample ([.\d]+) degC","\n".join(logs))))
     values={"name":name,"n":n,"run":run,"mhz":clock,"bare":raw[0][-1],"rate":rate,
-            "target_dmips":TARGET_DMIPS,"accepted":rows[0]["mid"]>=TARGET_DMIPS,
+            "target_dmips":TARGET_DMIPS,"accepted":rows[0]["count"]>=MIN_TRIALS and rows[0]["mid"]>=TARGET_DMIPS,
             "linux":rows,"max_temp_sample":max(temp,default=None),"hardware":info}
     if (pkg/"images"/f"fdrate-{n}-4096.bin").is_file():
         values["fma"]=measure_fpu(v,n)
@@ -120,6 +131,7 @@ def render(v):
         f"板上实测 CPU 时钟 {v['mhz']:.4f} MHz。Linux 6.6.76 显示 CPU 0–{n-1} 全部在线。", "",
         "| 指标 | 结果 |","|---|---:|",
         f"| 物理核心数 | {n} |", f"| 建立 / 保持时间裕量 | {info['WNS']:+.3f} / {info['WHS']:+.3f} ns |",
+        f"| PL DDR3 | 256 MiB，x16，400 MHz |",
         f"| LUT / FF | {info['LUT']:,} / {info['FF']:,} |",
         f"| BRAM36 等效块 / DSP48E1 | {info['BRAM']:g} / {info['DSP']} |",
         f"| 裸机全核 Dhrystone | {v['bare']:.1f} DMIPS |",
@@ -133,7 +145,15 @@ def render(v):
     lines.extend(["",f"各项分数单位为 DMIPS。每轮全核共 {n*300:,} 万次，"
         f"按首个开始到最后完成的时间核算。默认配置中位数为 [STM32H743II 的 1027 DMIPS 公开参考值]"
         f"(https://www.st.com/en/microcontrollers-microprocessors/stm32h743ii.html) 的 {winner['mid']/1027:.2f} 倍。"
-        "这是跨平台的多核总吞吐比较，单进程成绩单列。两种内核的 CPU 和计时源频率相同。25 Hz 配置降低了调度中断开销，调度节拍更粗。",
+        "这是跨平台的多核总吞吐比较，单进程成绩单列。两种配置使用同一位流和用户程序。25 Hz 调度节拍更粗，"
+        "两种配置的动态节拍 CPU 范围也有差异，因此不能把分差全部归于定时中断频率。","",
+        "| 节拍 | nohz_full 范围 | ARM 实测 MHz | 全程秒数 | 全核重叠秒数 | ARM 外部耗时（秒） |",
+        "|---|---|---:|---:|---:|---:|"])
+    for r in v["linux"]:
+        lines.append(f"| {r['tick']} Hz | {r['full_dynticks'] or '无'} | {r['clock_mhz']:.4f} | "
+            f"{r['wall_s']:.3f} | {r['overlap_s']:.3f} | {r['arm_s']:.3f} |")
+    lines.extend(["","各时间列分别取全核测试的中位数。全核重叠区间从最后一个进程开始到第一个进程结束。"
+        "ARM 计时还包括创建进程和控制台传输的时间。计分采用最早开始到最晚结束的全程秒数。",
         "", "## 硬件验证", "", f"- PL DDR 逐字写入回读 256 MiB。RV32M 全核共 {n*11556*8:,} 项结果，移位共 {n*61440:,} 项结果。",
         f"- 原生 F/D 测试每核 66,000 个用例，全核共 {n*66000:,} 个。与 Berkeley SoftFloat 逐条核对结果位和异常标志，并检查各核独立的舍入模式。",
         f"- 乘法吞吐测试使用 8 条独立运算链，每核每周期 {float(re.search(r'([.0-9]+) MUL per',v['rate'])[1]):.4f} 条，全机每秒 {float(re.search(r'([.0-9]+) GMUL/s',v['rate'])[1])*10:.2f} 亿条。",

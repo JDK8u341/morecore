@@ -13,6 +13,7 @@ from score import HEADER, HART, STAMP, TARGET_DMIPS, check, linux, window
 WORKERS = ("tick_hz", "trial", "cpus", "runs_per_cpu", "cpu", "start", "end")
 TRIALS = ("tick_hz", "trial", "cpus", "runs_per_cpu", "units_per_second",
           "elapsed", "overlap", "shortest", "DMIPS")
+MIN_TRIALS = 15
 
 
 def save(path, fields, rows):
@@ -101,6 +102,7 @@ def accept(runs, tick):
     n, = (count for mode, count in runs if mode == 0)
     check(tick in (25, 100) and (tick, n) in runs, "missing Linux full-machine trials")
     values = runs[tick, n]
+    check(len(values) >= MIN_TRIALS, f"need at least {MIN_TRIALS} full-machine Linux trials")
     passed = sum(v >= TARGET_DMIPS for v in values)
     mid = statistics.median(values)
     print(f"Linux {tick} Hz x{n} at or above {TARGET_DMIPS} DMIPS: "
@@ -113,7 +115,7 @@ if __name__ == "__main__":
     default = Path(__file__).resolve().parents[1] / "docs/measurements"
     p.add_argument("folder", type=Path, nargs="?", default=default)
     p.add_argument("--accept", type=int, choices=(25, 100), metavar="HZ",
-                   help="require the selected full-machine Linux median to reach the target")
+                   help=f"require at least {MIN_TRIALS} full-machine Linux trials and a passing median")
     options = p.parse_args()
     runs = replay(options.folder)
     for (tick, count), items in runs.items():
