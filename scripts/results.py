@@ -20,6 +20,21 @@ root=Path(__file__).resolve().parents[1]
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
+def probes(text,n):
+    """Pair each cycle count with the test that ran and its stopped-hart counters."""
+    results={}
+    for kind in ("same","spread"):
+        pattern=(rf"^DDR verified images/probes-{n}-{kind}\.bin @80000000 [^\n]+\n"
+                 rf"PROBE cycles=0x([0-9a-f]{{8}}) PASS\n"
+                 rf"ID=4d4302{n:02x} status=4d online=0*{(1<<n)-1:x} [^\n]*L2miss=(\d+)$")
+        matches=re.findall(pattern,text,re.M)
+        check(len(matches)==1,f"missing or duplicate {kind} private-line result")
+        elapsed,misses=matches[0]
+        cycles=int(elapsed,16)
+        check(cycles>0 and int(misses)>0,"private-line counters")
+        results[kind]=dict(cycles=cycles,l2_misses=int(misses))
+    return results
+
 def report(name):
     pkg=root/"release"/name
     subprocess.run(["sha256sum","--quiet","-c","SHA256SUMS"],cwd=pkg,check=True)
@@ -88,6 +103,8 @@ def report(name):
             "linux":rows,"max_temp_sample":max(temp,default=None),"hardware":info}
     if (pkg/"images"/f"fdrate-{n}-4096.bin").is_file():
         values["fma"]=measure_fpu(v,n)
+    if (pkg/"images"/f"probes-{n}-same.bin").is_file():
+        values["probes"]=probes(v,n)
     handoff=f"HANDOFF PASS {n} CPUs, {4096*n} messages, {4096*n*64} words"
     values["handoff"]=all(handoff in log for log in logs)
     values["returns"]="RETURNS IRQ ALL PASS" in v
@@ -136,6 +153,11 @@ def render(v):
         lines.insert(pos,f"- 每核运行 64 组混合整数指令，各重复 16 次，对照 QEMU 的寄存器和内存快照，共校验 {n*16384:,} 字节。")
     if v.get("recall"):
         lines.insert(pos,"- 64 轮同组脏行交叉读写通过。先后核对本核写入的数据和其他核心持有的数据。")
+    if v.get("probes"):
+        same,spread=(v["probes"][k] for k in ("same","spread"))
+        lines.insert(pos,f"- 独立物理页测试中，{n-1} 个核心分别反复读写各自的数据，另一个核心持续触发探测。"
+            f"页内偏移相同耗时 {same['cycles']:,} 周期，分散到不同缓存组耗时 {spread['cycles']:,} 周期。"
+            f"两次运行的 L2 未命中总数分别为 {same['l2_misses']:,} 和 {spread['l2_misses']:,}。")
     if "fma" in v:
         f=v["fma"]
         lines.insert(pos,f"- {n} 核共享一个硬件浮点单元。混合执行 {f['instructions']:,} 条融合乘加，单、双精度各半，全机 {f['mixed_mflops']:.2f} MFLOPS。一次乘加按两次浮点运算计。")

@@ -64,6 +64,9 @@ if [[ "$cmd" == test ]]; then
         sudo ./mcctl status
         sudo ./mcctl stop
         [[ "$result" == *"$token"* && "$result" != *FAIL* ]]
+        if [[ "$file" == probes-* ]]; then
+            [[ "$result" =~ PROBE\ cycles=0x[0-9a-f]{8}\ PASS ]]
+        fi
     }
     test_file "smoke$n" 'SMP PASS'
     test_file isa 'ISA PASS'
@@ -72,6 +75,8 @@ if [[ "$cmd" == test ]]; then
     test_file "shifts-$n" 'SHIFTS ALL PASS'
     test_file "pipe-$n" 'PIPE QEMU ALL PASS'
     test_file "recall-$n" 'RECALL ALL PASS'
+    test_file "probes-$n-same" 'PROBE cycles='
+    test_file "probes-$n-spread" 'PROBE cycles='
     test_file "returns-$n" 'RETURNS IRQ ALL PASS'
     test_file "mulrate-$n-2048000" 'MULRATE PASS'
     test_file "fdrate-$n-4096" 'FDRATE PASS'

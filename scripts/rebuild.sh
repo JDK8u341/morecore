@@ -23,6 +23,8 @@ python3 scripts/images.py "$N"
 if [ "${SIM:-1}" = 1 ]; then
     bash scripts/sim.sh
     bash scripts/tlb_test.sh
+    iverilog -g2012 -Irtl -s probe_tb -o "$B/probe_tb" rtl/{core,alu,mul,valid}.sv sim/probe_tb.sv
+    vvp "$B/probe_tb"
     if [[ -f rtl/alu.sv ]]; then bash scripts/logic_test.sh; fi
     if [[ -f rtl/valid.sv ]]; then
         iverilog -g2012 -s valid_tb -o "$B/valid" rtl/valid.sv sim/valid_tb.sv
@@ -50,6 +52,7 @@ bash scripts/mcheck.sh
 bash scripts/shiftcheck.sh
 bash scripts/pipecheck.sh
 bash scripts/recall.sh
+bash scripts/probes.sh
 bash scripts/returns.sh
 SIM=0 MUL_LOOPS=2048000 bash scripts/mulrate.sh
 SIM=0 FD_LOOPS=4096 bash scripts/fdrate.sh
@@ -57,4 +60,4 @@ SIM=0 FP_BOARD_ROUNDS=2000 bash scripts/fpboard.sh
 if [ "${SIM:-1}" = 1 ]; then
     CYCLES=160000000 "$B/bin/sim$N" "0x80000000:$MC/images/mcheck-$N.bin"
 fi
-sha256sum images/{Image32,Image32-25,initramfs.cpio.gz,mc$N.dtb,mc$N-100.dtb,smoke$N.bin,isa.bin,mcheck.bin,mcheck-$N.bin,shifts-$N.bin,pipe-$N.bin,recall-$N.bin,returns-$N.bin,mulrate-$N-2048000.bin,fdrate-$N-4096.bin,fpboard-$N-2000.bin,alias.bin,dhry-$N-$RUNS.bin}
+sha256sum images/{Image32,Image32-25,initramfs.cpio.gz,mc$N.dtb,mc$N-100.dtb,smoke$N.bin,isa.bin,mcheck.bin,mcheck-$N.bin,shifts-$N.bin,pipe-$N.bin,recall-$N.bin,probes-$N-same.bin,probes-$N-spread.bin,returns-$N.bin,mulrate-$N-2048000.bin,fdrate-$N-4096.bin,fpboard-$N-2000.bin,alias.bin,dhry-$N-$RUNS.bin}

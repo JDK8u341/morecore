@@ -517,9 +517,10 @@ module mc_core(
               ((tm0 && line0[15:0]==te0[15:0]) || (tm1 && line0[15:0]==te1[15:0]));
         hit1<=line1[17] && (!mstore || line1[16]) &&
               ((tm0 && line1[15:0]==te0[15:0]) || (tm1 && line1[15:0]==te1[15:0]));
-        // A snoop on this same edge can invalidate either tag sampled
-        // in M. Restart the memory access instead of using a stale grant.
-        conflict<=probe_valid && probe_set==ma[11:6];
+        // Only a tag invalidation can make the lookup sampled in M stale.
+        // Other harts often use the same page offset in unrelated physical
+        // pages. A probe miss must not force this hart to refill its line.
+        conflict<=(invalid0 || invalid1) && probe_set==ma[11:6];
     end
     wire hit=(hit0 || hit1) && !conflict;
     // A real collision is detected from the full physical BRAM row.
