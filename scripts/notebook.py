@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import shutil
+from score import TARGET_DMIPS
 
 root = Path(__file__).resolve().parents[1]
 dest = root / "release" / "MoreCore"
@@ -71,8 +72,8 @@ add("""
 code("""
 print(mc.benchmark())
 """)
-add("""
-### 复核 2800 DMIPS 验收线
+add(f"""
+### 复核 {TARGET_DMIPS} DMIPS 验收线
 
 以下可选测试使用当前运行的内核，无需重新加载位流。去掉最后一行的注释后会连续执行 15 轮全核测试。
 程序核对每个进程的计时和校验状态，统计最低、中位、最高分及达标轮数。按全核总分中位数判定。
