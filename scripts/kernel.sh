@@ -9,8 +9,12 @@ cd "$L"
 if ! grep -q 'select HAVE_VIRT_CPU_ACCOUNTING_GEN' arch/riscv/Kconfig; then
     patch -p1 < "$MC/sw/rv32-vtime.patch"
 fi
+# Prepare the same Kconfig tree before either build. Otherwise the
+# 100 Hz .config gains a disabled HZ_25 entry only on the second run.
+if ! grep -wq HZ_25 kernel/Kconfig.hz; then
+    patch -p1 < "$MC/sw/hz25.patch"
+fi
 if [ "${TICK_HZ:-100}" = 25 ]; then
-    if ! grep -wq HZ_25 kernel/Kconfig.hz; then patch -p1 < "$MC/sw/hz25.patch"; fi
     out="$B/linux32-25"
     img=Image32-25
     cfg=linux32-25.config
