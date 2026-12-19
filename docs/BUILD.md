@@ -1,4 +1,6 @@
-# 复建、上板和验收
+# 原版独立 PL Linux 的复建、上板和验收
+
+MoreCore OS 双系统版本请使用[平台构建与移植](PORTING.md)。如果 PS 的 `mcps` 模块已加载，必须先从对应运行包执行 `sudo bash platform.sh stop`，再使用本页的原版加载流程。
 
 ## 准备
 
@@ -140,7 +142,26 @@ python3 scripts/fdscore.py "$b-verify.log"
 python3 scripts/evidence.py --accept 25
 ```
 
-脚本检查每个进程的 CPU 编号、最终校验、共同运行区间和时长。每个进程的计时必须至少两秒，所有处理器必须有共同重叠区间。Linux 用 CLOCK_MONOTONIC_RAW，ARM 同时记录外部时间。裸机按 PL 周期计数并用 ARM 实测频率换算。禁用 LTO、函数内联和跨过程常量传播，保留常规字符串函数与独立编译单元。链接时启用 RISC-V 松弛优化，裸机镜像关闭对全局指针 gp 的松弛，以支持每核独立搬移。通用 strcmp 在两个指针同时对齐时逐字比较，循环展开八次，每次读完一个字就检查结束符。用 `bash scripts/string_test.sh` 在 QEMU 下检查不同长度、对齐方式、字节值和保护页边界。多核分数使用完整的墙钟跨度，单线程、裸机和 Linux 结果分列。基准程序显示到小数点后三位时截断，脚本依据原始时间戳复算并四舍五入。
+脚本检查每个进程的 CPU 编号、最终校验、共同运行区间和时长。每个进程的计时必须至少两秒，所有处理器必须有共同重叠区间。Linux 用 CLOCK_MONOTONIC_RAW，ARM 同时记录外部时间。裸机按 PL 周期计数并用 ARM 实测频率换算。多核分数使用完整的墙钟跨度，单线程、裸机和 Linux 结果分列。基准程序显示到小数点后三位时截断，脚本依据原始时间戳复算并四舍五入。
+
+### Dhrystone 的内联与字符串选项
+
+`scripts/bench.sh` 分开编译 Dhrystone 2.1 的两个源文件，使用 `-O3 -fno-inline -fno-lto -fno-ipa-cp -fno-ipa-icf -fno-ipa-sra -mrelax -fno-builtin-strcmp`。链接启用 RISC-V 松弛，裸机另关闭全局指针 gp 的松弛，支持每核独立搬移。禁用函数内联后，GCC 仍可以将常量字符串的 `strcpy` 展开为读写指令。系统版链接 `sw/dhry/strings.S` 的通用 RV32 字符串实现。对齐的 `strcmp` 每次读取一个字并检查结束符。用 `bash scripts/string_test.sh` 在 QEMU 下检查长度、对齐、字节值和保护页边界。
+
+完成系统软件构建后，将 `MC_BUILD` 指向同一套构建目录。在 WSL 或 Linux 上用下列命令重建、比对压缩镜像内的程序并检查反汇编。输出目录必须尚不存在。每个 Linux 版本都检查 `Proc_1…8`、`Func_1…3` 的独立调用以及 `Func_2` 到 `strcmp` 的调用。两个 `-fno-builtin` 版本还要求 `dhry` 内保留四处 `strcpy` 静态调用点，其中包含初始化和未执行分支。
+
+```sh
+bash scripts/dhry_check.sh "$runtime/images/initramfs.cpio.gz" "$build"
+```
+
+将生成的 `dhrystone-musl`、`dhrystone-asm`、`dhrystone-builtin` 复制到 PL 空闲的 `/tmp/controls` 并授予执行权限。将 `scripts/dhry_pair.py` 复制到 PS。在同一次 PL 启动中退出其他控制台，使用 PYNQ 环境分别执行以下两组，每组按奇偶轮交替先后顺序。第一组使用镜像自带的 `/bin/dhrystone` 与 musl 全关内建函数版，第二组交叉切换两个选项。原始日志分别保留，逐程序核对摘要。
+
+```sh
+sudo env XILINX_XRT=/usr "$py" -B dhry_pair.py "$kit" pair1 /tmp/controls
+sudo env XILINX_XRT=/usr "$py" -B dhry_pair.py "$kit" pair2 /tmp/controls --cross
+```
+
+把四份日志复制到工作站同一目录 `$logs`。用 `python3 -B scripts/dhry_results.py "$newdir" --capture "$logs" "$build" "$runtime/implementation.json"` 导出并检查全部记录。之后只需 `python3 -B scripts/dhry_results.py "$newdir"` 即可离线复算。
 
 乘法微基准每个 hart 做 2,048,000 轮，每轮 256 条 MUL，八条独立依赖链。程序用 Python 大整数预先计算结果，并在所有 hart 结束后逐一核对。另用 11,556 对输入测试乘法高低半部及除法、取余，用 320 个操作数各测 32 种移位量和六种指令。浮点向量由 `scripts/fpboard.sh` 生成，含 SoftFloat 预期结果和五位异常标志。板上加载的是原生浮点操作码、输入数据及预期值，每个 hart 从不同的记录开始，走到表尾后绕回表头，把全部用例各执行一遍。每次都检查结果位、舍入模式和五位异常标志，覆盖不同核心同时使用不同精度和舍入模式的情况。架构仿真额外测试保留编码的拒绝行为。
 

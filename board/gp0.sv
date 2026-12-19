@@ -3,7 +3,7 @@
 // endpoint. Unsupported bursts receive SLVERR without a register access.
 // AW and W can arrive in either order. B and R retain their IDs until
 // the corresponding response is consumed by the PS.
-module mc_gp0 (
+module mc_gp0 #(parameter [31:0] BASE=32'h40000000) (
     input  wire clk, reset,
     input  wire [31:0] awaddr, araddr, wdata,
     input  wire [11:0] awid, arid,
@@ -42,7 +42,7 @@ module mc_gp0 (
                 wa<=awaddr[12:0];
                 addr_full<=1;
                 addr_error<=awlen!=0 || awsize!=2 || awaddr[1:0]!=0 ||
-                            (awaddr & 32'hffffe000)!=32'h40000000;
+                            (awaddr & 32'hffffe000)!=BASE;
             end
             if(wready && wvalid) begin
                 last_seen<=wlast;
@@ -62,7 +62,7 @@ module mc_gp0 (
     end
 
     wire allowed=arlen==0 && arsize==2 && araddr[1:0]==0 &&
-                 (araddr & 32'hfffff000)==32'h40000000;
+                 (araddr & 32'hfffff000)==BASE;
     assign arready=!(reset || rvalid);
     assign read=arvalid && arready && allowed;
     assign ra=araddr[12:0];

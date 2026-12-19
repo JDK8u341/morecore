@@ -48,10 +48,13 @@ def execute(command, timeout=120, *, _stream=None):
         raise ValueError("Command is too long for an interactive console")
     prefix=[] if os.geteuid()==0 else ["sudo","-n"]
     tool=Path(__file__).resolve().with_name("mcctl")
-    status, output = _exchange(prefix+[str(tool),"console",str(timeout),end],
+    status, output = _exchange(prefix+[str(tool),"console",str(timeout),end,start],
                                request.encode(), _stream)
     text=output.decode("utf-8",errors="replace").replace("\r","")
     match=re.search(start+r"\n(.*?)\nMCSTATUS"+token+r"=(\d+)\n"+end,text,re.S)
+    if status == 125:
+        raise RuntimeError("The PL console lost part of the reply. The command may have completed. "
+                           "Check its effects before retrying.")
     if status or not match:
         raise RuntimeError("No complete reply. Check the MoreCore console and ARM permissions. "
                            "A timeout leaves the guest command running.\n"+text[-600:])

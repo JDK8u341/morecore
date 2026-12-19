@@ -1,0 +1,51 @@
+#!/bin/sh
+# The PS supplies entropy and public login keys at boot.
+# An unmounted /persist must never silently accept persistent writes.
+set -eu
+echo 'MoreCore OS  |  Type neofetch for system details'
+printf 'MoreCore OS  |  PL Linux  |  Run neofetch for system details\n' >/etc/motd
+printf 'root:*:0:0:MoreCore:/root:/bin/sh\n' >/etc/passwd
+printf 'root:x:0:\n' >/etc/group
+printf '/bin/sh\n' >/etc/shells
+printf '127.0.0.1 localhost morecore\n10.88.0.1 ps\n' >/etc/hosts
+ln -sf /proc/mounts /etc/mtab
+if [ -d /sys/class/net/mc0 ]; then
+    ip addr add 10.88.0.2/30 dev mc0
+    ip link set mc0 up
+fi
+if [ -d /sys/class/net/eth0 ]; then
+    # Keep LAN protocol processing off the IRQ hart. The private TAP
+    # already batches large segments and is faster without steering.
+    rps=/sys/class/net/eth0/queues/rx-0/rps_cpus
+    if [ -w "$rps" ] && [ -d /sys/devices/system/cpu/cpu2 ]; then
+        echo 4 > "$rps" || echo "Using the default LAN receive CPU"
+    fi
+    ip link set eth0 up
+    udhcpc -f -i eth0 -x hostname:morecore -s /sbin/mc-dhcp -p /run/udhcpc.pid \
+        </dev/null >/run/dhcp.log 2>&1 &
+fi
+if [ -c /dev/mcshm ]; then
+    mcworker </dev/null >/run/mcworker.log 2>&1 &
+    echo "$!" >/run/mcworker.pid
+fi
+[ -b /dev/mcd0 ] || { echo 'PS disk unavailable'; exit 1; }
+mount -t ext4 -o nodev,nosuid,noatime /dev/mcd0 /persist
+umask 077
+mkdir -p /persist/root /persist/etc/dropbear /run/ssh
+chmod 700 /persist/root /persist/etc/dropbear /run/ssh
+mount -o bind /persist/root /root
+cat /dev/mcshm >/run/ssh/authorized_keys
+[ -s /run/ssh/authorized_keys ] || { echo 'No SSH keys supplied'; exit 1; }
+key=/persist/etc/dropbear/host_ed25519
+if [ ! -f "$key" ]; then
+    temp=$(mktemp -d /persist/etc/dropbear/key.XXXXXX)
+    dropbearkey -t ed25519 -f "$temp/new" >/dev/null
+    mv "$temp/new.pub" "$key.pub"
+    mv "$temp/new" "$key"
+    rmdir "$temp"
+    sync
+fi
+dropbearkey -y -f "$key" | grep '^ssh-ed25519 ' >/run/ssh/host.pub
+dropbear -r "$key" -D /run/ssh -p 22 -P /run/dropbear.pid -K 30 -T 4 \
+    </dev/null >/run/ssh/log 2>&1
+echo 'PS disk mounted on /persist. SSH public keys enabled.'

@@ -34,13 +34,13 @@ module mc_fp_row(
 `ifdef SYNTHESIS
     wire [47:0] p0,p1,p2,p3,c0,c1,c2;
     wire [18:0] x={1'b0,a};
-    mc_mul_digit #(.XW(19)) d0(clk,1'b1,x,{1'b0,b[16:0]},48'b0,p0,c0);
+    mc_mul_digit #(.XW(19)) d0(clk,1'b1,x,{1'b0,b[16:0]},48'b0,p0,c0,1'b0,16'd0);
     mc_mul_digit #(.XW(19),.Z(5),.PR(1))
-        d1(clk,1'b1,x,{1'b0,b[33:17]},c0,p1,c1);
+        d1(clk,1'b1,x,{1'b0,b[33:17]},c0,p1,c1,1'b0,16'd0);
     mc_mul_digit #(.XW(19),.Z(5),.MR(1))
-        d2(clk,1'b1,x,{1'b0,b[50:34]},c1,p2,c2);
+        d2(clk,1'b1,x,{1'b0,b[50:34]},c1,p2,c2,1'b0,16'd0);
     mc_mul_digit #(.XW(19),.Z(5),.MR(1),.PR(1))
-        d3(clk,1'b1,x,{16'b0,b[52:51]},c2,p3,);
+        d3(clk,1'b1,x,{16'b0,b[52:51]},c2,p3,,1'b0,16'd0);
     reg [16:0] low;
     reg [50:0] lower;
     always @(posedge clk) begin
@@ -131,8 +131,16 @@ module mc_fpu(
     reg too_large;
     always @(posedge clk) if(unpacking)
         too_large<=dbl ? av0[62:52]>11'd1054 : av0[30:23]>8'd158;
-    reg cvt_int;
-    always @(posedge clk) cvt_int<=!fused && fn==TOINT;
+    // Predecode the normalizer destinations during unpack. They stay
+    // unchanged through all subnormal shifts. A fused instruction's
+    // apparent funct5 field is rs3, never its operation.
+    reg cvt_int,do_mul,do_div,do_root;
+    always @(posedge clk) begin
+        cvt_int<=!fused && fn==TOINT;
+        do_mul<=fused || fn==FMUL;
+        do_div<=!fused && fn==FDIV;
+        do_root<=!fused && fn==ROOT;
+    end
     wire uns=op_ins[20];
     wire [63:0] av0,bv0,cv;
     wire sa0,sb0,sc0,za0,zb0,zc0,ia0,ib0,ic0,na0,nb0,nc0,sna0,snb0,snc0,suba0;
@@ -331,7 +339,7 @@ module mc_fpu(
               // A renormalized operand needs all six pipeline stages.
               early_product<=(x[52] || za) && (y[52] || zb);
               if(bad_op) reject();
-              else if(fused || fn==FMUL) begin
+              else if(do_mul) begin
                   if(bad_prod || na || nb || (fused && nc))
                       finish(qnan,{bad_prod || sna || snb || (fused && snc),4'b0});
                   else if(fused && (ia || ib) && ic && prod_sign!=term_sign) finish(qnan,16);
@@ -412,14 +420,14 @@ module mc_fpu(
               if(!x[52] && !za) begin x<=x<<1; ex<=ex-1; end
               if(!y[52] && !zb) begin y<=y<<1; ey<=ey-1; end
               if(!z[52] && !zc) begin z<=z<<1; ez<=ez-1; end
-              if((x[52] || za) && (y[52] || zb || (!fused && fn==ROOT)) && (z[52] || zc || !fused)) begin
-                  if(fused || fn==FMUL) begin
+              if((x[52] || za) && (y[52] || zb || do_root) && (z[52] || zc || !fused)) begin
+                  if(do_mul) begin
                       count<=early_normal ? 0 : early_product ? 4 : 5;
                       state<=MUL;
                   end
-                  else if(fn==FDIV) begin
+                  else if(do_div) begin
                       rem<={5'd0,x}; root<=0; count<=dbl ? 56 : 27; e<=ex-ey; state<=DIV;
-                  end else if(fn==ROOT) begin
+                  end else if(do_root) begin
                       rad<=ex[0] ? {x,59'd0} : {1'b0,x,58'd0};
                       rem<=0; root<=0; count<=dbl ? 56 : 27; e<=ex>>>1; state<=SQRT;
                   end else begin

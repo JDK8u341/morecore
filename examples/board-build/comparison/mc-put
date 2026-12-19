@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Send one or more locally built binaries from PYNQ to a running PL Linux."""
+import argparse
+from pathlib import Path
+import re
+import struct
+import time
+from mcstage import Session
+
+
+def target(path):
+    if not path.is_file() or path.is_symlink():
+        raise ValueError(f"{path} must be a regular file")
+    with path.open("rb") as f:
+        h = f.read(52)
+    if (len(h) < 52 or h[:6] != b"\177ELF\1\1" or struct.unpack_from("<HH", h, 16) != (2, 243)
+            or struct.unpack_from("<I", h, 36)[0] & 7 != 4):
+        raise ValueError(f"{path} must be an uncompressed RV32 ilp32d ELF executable")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--platform", type=Path, default=Path.home() / "morecore/platform")
+    parser.add_argument("--ps", default="10.88.0.1")
+    parser.add_argument("--pl", default="10.88.0.2")
+    parser.add_argument("project")
+    parser.add_argument("files", nargs="+", type=Path)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}", args.project):
+        parser.error("use a short project name made of letters, digits, _, - and .")
+    if len(set(f.name for f in args.files)) != len(args.files):
+        parser.error("each executable needs a distinct file name")
+    for f in args.files:
+        Session._file(f.name)
+        target(f)
+    start = time.monotonic()
+    work = "/persist/mc-apps/" + args.project
+    session = Session(args.platform, work, args.ps, args.pl)
+    code, msg = session.execute(
+        "set -eu; umask 077; grep -q '^/dev/mcd0 /persist ext4 ' /proc/mounts; "
+        "test ! -L /persist/mc-apps; test ! -L " + work + "; mkdir -p " + work)
+    if code:
+        raise RuntimeError("PL persistent disk or application path not ready: " + msg)
+    for f in args.files:
+        elapsed = session.deploy(f, f.name)
+        print(f"PL {work}/{f.name} ({f.stat().st_size} bytes, {elapsed:.3f}s)")
+    print(f"delivery_s={time.monotonic() - start:.3f}")
+
+
+if __name__ == "__main__":
+    main()

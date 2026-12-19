@@ -1,0 +1,200 @@
+MoreCore RV32IMAFD scheduling and costs for GCC 14.3.0.
+SPDX-License-Identifier: GPL-3.0-or-later
+Apply with patch -p1 at the GCC source root. See sim/tune.S for calibration.
+
+--- a/gcc/config/riscv/riscv-cores.def
++++ b/gcc/config/riscv/riscv-cores.def
+@@ -34,6 +34,7 @@
+ #endif
+ 
+ RISCV_TUNE("rocket", generic, rocket_tune_info)
++RISCV_TUNE("morecore", morecore, morecore_tune_info)
+ RISCV_TUNE("sifive-3-series", generic, rocket_tune_info)
+ RISCV_TUNE("sifive-5-series", generic, rocket_tune_info)
+ RISCV_TUNE("sifive-7-series", sifive_7, sifive_7_tune_info)
+@@ -62,6 +63,7 @@
+ #define RISCV_CORE(CORE_NAME, ARCH, MICRO_ARCH)
+ #endif
+ 
++RISCV_CORE("morecore",        "rv32imafd_zicsr_zifencei", "morecore")
+ RISCV_CORE("sifive-e20",      "rv32imc",    "rocket")
+ RISCV_CORE("sifive-e21",      "rv32imac",   "rocket")
+ RISCV_CORE("sifive-e24",      "rv32imafc",  "rocket")
+--- a/gcc/config/riscv/riscv-opts.h
++++ b/gcc/config/riscv/riscv-opts.h
+@@ -58,7 +58,8 @@
+   sifive_p400,
+   sifive_p600,
+   xiangshan,
+-  generic_ooo
++  generic_ooo,
++  morecore
+ };
+ extern enum riscv_microarchitecture_type riscv_microarchitecture;
+ 
+--- a/gcc/config/riscv/riscv.cc
++++ b/gcc/config/riscv/riscv.cc
+@@ -413,6 +413,27 @@
+   &rvv_regmove_vector_cost, /* regmove  */
+ };
+ 
++/* MoreCore RV32: single issue.  The integer multiplier and shifter share
++   a fully pipelined DSP path.  Favor a multiply over long shift/add
++   sequences.  A cluster divider stops the requesting hart and DIV/REM
++   are not fused.  Compute a paired remainder locally with MUL and SUB.
++   Costs are instruction equivalents, not guaranteed service times.  */
++static const struct riscv_tune_param morecore_tune_info = {
++  {COSTS_N_INSNS (40), COSTS_N_INSNS (40)},  /* fp_add */
++  {COSTS_N_INSNS (35), COSTS_N_INSNS (35)},  /* fp_mul */
++  {COSTS_N_INSNS (62), COSTS_N_INSNS (91)},  /* fp_div */
++  {COSTS_N_INSNS (2), COSTS_N_INSNS (4)},    /* int_mul */
++  {COSTS_N_INSNS (36), COSTS_N_INSNS (72)},  /* int_div */
++  1,                                         /* issue_rate */
++  3,                                         /* branch_cost */
++  5,                                         /* memory_cost */
++  31,                                        /* fmv_cost */
++  true,                                      /* slow_unaligned_access */
++  true,                                      /* use_divmod_expansion */
++  RISCV_FUSE_NOTHING,                        /* fusible_ops */
++  NULL,                                      /* vector cost */
++};
++
+ /* Costs to use when optimizing for rocket.  */
+ static const struct riscv_tune_param rocket_tune_info = {
+   {COSTS_N_INSNS (4), COSTS_N_INSNS (5)},	/* fp_add */
+@@ -3182,7 +3203,10 @@
+ 
+ /* Implement TARGET_RTX_COSTS.  */
+ 
+-#define SINGLE_SHIFT_COST 1
++/* A MoreCore shift occupies one slot but a dependent consumer can stall
++   twice.  Weight it like MUL for speed, and keep the usual size cost.  */
++#define SINGLE_SHIFT_COST \
++  (speed && riscv_microarchitecture == morecore && !optimize_size ? 2 : 1)
+ 
+ static bool
+ riscv_rtx_costs (rtx x, machine_mode mode, int outer_code, int opno ATTRIBUTE_UNUSED,
+@@ -3406,6 +3430,13 @@
+       return false;
+ 
+     case ASHIFT:
++      /* MoreCore doubles with an ALU ADD, bypassing the DSP.  */
++      if (riscv_microarchitecture == morecore && !TARGET_64BIT
++          && mode == SImode && XEXP (x, 1) == const1_rtx)
++        {
++          *total = COSTS_N_INSNS (1);
++          return false;
++        }
+       /* bset pattern for zbs.  */
+       if (TARGET_ZBS
+ 	  && CONST_INT_P (XEXP (x, 0))
+--- a/gcc/config/riscv/riscv.md
++++ b/gcc/config/riscv/riscv.md
+@@ -639,7 +639,7 @@
+ ;; Microarchitectures we know how to tune for.
+ ;; Keep this in sync with enum riscv_microarchitecture.
+ (define_attr "tune"
+-  "generic,sifive_7,sifive_p400,sifive_p600,xiangshan,generic_ooo"
++  "generic,sifive_7,sifive_p400,sifive_p600,xiangshan,generic_ooo,morecore"
+   (const (symbol_ref "((enum attr_tune) riscv_microarchitecture)")))
+ 
+ ;; Describe a user's asm statement.
+@@ -2450,6 +2450,15 @@
+ ;; expand_shift_1 can do this automatically when SHIFT_COUNT_TRUNCATED is
+ ;; defined, but use of that is discouraged.
+ 
++(define_insn "*morecore_double_si"
++  [(set (match_operand:SI 0 "register_operand" "=r")
++        (ashift:SI (match_operand:SI 1 "register_operand" "r")
++                   (const_int 1)))]
++  "!TARGET_64BIT && riscv_microarchitecture == morecore"
++  "add\t%0,%1,%1"
++  [(set_attr "type" "arith")
++   (set_attr "mode" "SI")])
++
+ (define_insn "*<optab>si3"
+   [(set (match_operand:SI     0 "register_operand" "= r")
+ 	(any_shift:SI
+@@ -3818,6 +3827,7 @@
+ (include "peephole.md")
+ (include "pic.md")
+ (include "generic.md")
++(include "morecore.md")
+ (include "sifive-7.md")
+ (include "sifive-p400.md")
+ (include "sifive-p600.md")
+--- /dev/null
++++ b/gcc/config/riscv/morecore.md
+@@ -0,0 +1,52 @@
++;; SPDX-License-Identifier: GPL-3.0-or-later
++;; MoreCore RV32IMAFD.  One in-order issue slot per hardware thread.
++;; Floating point and integer division stop local issue.  Model a typical
++;; service, not contention from other harts.  Do not reserve a shared unit
++;; ten cycles for a multiply: a new DSP input is accepted on every cycle.
++
++(define_automaton "mc_pipe")
++(define_cpu_unit "mc_issue" "mc_pipe")
++
++(define_insn_reservation "mc_alu" 1
++  (and (eq_attr "tune" "morecore")
++       (eq_attr "type" "unknown,const,arith,slt,multi,auipc,nop,logical,move,store,branch,jump,call,jalr,ret,trap"))
++  "mc_issue")
++
++;; X and M scoreboards both interlock with D for LD, shift and MUL.
++(define_insn_reservation "mc_delayed" 3
++  (and (eq_attr "tune" "morecore")
++       (eq_attr "type" "load,shift,imul"))
++  "mc_issue")
++
++(define_insn_reservation "mc_idiv" 36
++  (and (eq_attr "tune" "morecore") (eq_attr "type" "idiv"))
++  "mc_issue*36")
++
++;; Warm service times on the 26-hart standard RTL, with the other
++;; harts parked.  Transfer/compare values also estimate conversions.
++(define_insn_reservation "mc_transfer" 31
++  (and (eq_attr "tune" "morecore")
++       (eq_attr "type" "mtc,mfc,fcvt,fcvt_i2f,fcvt_f2i,fmove,fcmp"))
++  "mc_issue*31")
++
++(define_insn_reservation "mc_memory_service" 45
++  (and (eq_attr "tune" "morecore") (eq_attr "type" "atomic,fpload,fpstore"))
++  "mc_issue*45")
++
++(define_insn_reservation "mc_fmul" 35
++  (and (eq_attr "tune" "morecore") (eq_attr "type" "fmul"))
++  "mc_issue*35")
++
++(define_insn_reservation "mc_fadd" 40
++  (and (eq_attr "tune" "morecore") (eq_attr "type" "fadd,fmadd"))
++  "mc_issue*40")
++
++(define_insn_reservation "mc_fp_long" 62
++  (and (eq_attr "tune" "morecore")
++       (and (eq_attr "type" "fdiv,fsqrt") (not (eq_attr "mode" "DF"))))
++  "mc_issue*62")
++
++(define_insn_reservation "mc_fp_long_df" 91
++  (and (eq_attr "tune" "morecore")
++       (and (eq_attr "type" "fdiv,fsqrt") (eq_attr "mode" "DF")))
++  "mc_issue*91")
+--- a/gcc/common/config/riscv/riscv-common.cc
++++ b/gcc/common/config/riscv/riscv-common.cc
+@@ -408,7 +408,7 @@
+ {
+ #define RISCV_CORE(CORE_NAME, ARCH, TUNE) \
+     {CORE_NAME, ARCH, TUNE},
+-#include "../../../config/riscv/riscv-cores.def"
++#include "config/riscv/riscv-cores.def"
+     {NULL, NULL, NULL}
+ };
+ 
+@@ -416,7 +416,7 @@
+ {
+ #define RISCV_TUNE(TUNE_NAME, PIPELINE_MODEL, TUNE_INFO) \
+     TUNE_NAME,
+-#include "../../../config/riscv/riscv-cores.def"
++#include "config/riscv/riscv-cores.def"
+     NULL
+ };
+ 

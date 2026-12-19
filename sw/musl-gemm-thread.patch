@@ -1,0 +1,31 @@
+--- a/src/thread/pthread_create.c
++++ b/src/thread/pthread_create.c
+@@ -28,8 +28,17 @@
+ 		tl_lock_count++;
+ 		return;
+ 	}
+-	while ((val = a_cas(&__thread_list_lock, 0, tid)))
+-		__wait(&__thread_list_lock, &tl_lock_waiters, val, 0);
++	/* MoreCore: during a team teardown each exiting thread owns the
++	 * list until the kernel clears its TID. Poll the shared line locally
++	 * before queueing on the same futex. Keep the existing fall-back
++	 * when a lock owner is preempted or the budget has been consumed. */
++	unsigned spins = MC_LIST_SPINS;
++	for (;;) {
++		while (spins && __thread_list_lock) --spins;
++		if (!(val = a_cas(&__thread_list_lock, 0, tid))) return;
++		if (spins) --spins;
++		else __wait(&__thread_list_lock, &tl_lock_waiters, val, 0);
++	}
+ }
+ 
+ void __tl_unlock(void)
+@@ -45,6 +54,8 @@
+ void __tl_sync(pthread_t td)
+ {
+ 	a_barrier();
++	unsigned spins = MC_LIST_SPINS;
++	while (spins && __thread_list_lock) --spins;
+ 	int val = __thread_list_lock;
+ 	if (!val) return;
+ 	__wait(&__thread_list_lock, &tl_lock_waiters, val, 0);

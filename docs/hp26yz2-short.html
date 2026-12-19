@@ -1,0 +1,170 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>MoreCore OS · 分段验收计时</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--ink:#122943;--muted:#536779;--accent:#006c65;--line:#d5e1e7;--paper:#fff;--base:#f2f6f8;--tick:#24699d;--soft:#dcf1ed}
+@media(prefers-color-scheme:dark){:root{--ink:#e3ecf5;--muted:#a5b7ca;--accent:#56d9c7;--line:#304959;--paper:#102638;--base:#091a28;--tick:#89bff4;--soft:#163e44}}
+body{margin:0;background:var(--base);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:980px;margin:auto;padding:32px 24px}
+header,section,footer{margin-bottom:20px}
+header,.row,.brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+.brand{font-size:20px;font-weight:650;letter-spacing:.1px}
+.version{font:14px ui-monospace,monospace;color:var(--muted)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,3.7vw,34px);line-height:1.32}
+h2{font-size:18px}
+.note,small,footer,.model{color:var(--muted);font-size:14px}
+section{padding:22px 26px;background:var(--paper);border:1px solid var(--line);border-radius:18px}
+.intro{margin:24px 0 20px}
+.intro p{margin-top:7px}
+.tag{color:var(--accent);background:var(--soft);font-size:13px;padding:4px 10px;border-radius:20px;white-space:nowrap}
+select,button{font:inherit;border:1px solid var(--line);border-radius:9px;background:var(--paper);padding:7px 12px;color:inherit}
+select,button,summary{cursor:pointer}
+button{min-height:42px;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:8px}
+button[aria-pressed=true]{border-color:var(--accent);background:var(--soft);color:var(--accent);font-weight:650}
+button:hover,select:hover{border-color:var(--accent)}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--tick);outline-offset:3px}
+label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.budget{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:20px 0 10px}
+.slot{border-top:3px solid var(--accent);padding:10px 0 0}
+.slot b{font-weight:650}
+.slot span{display:block;color:var(--accent);font-size:20px;font-weight:600;margin:4px 0}
+.slot[data-fit=false]{border-color:var(--line)}
+.slot[data-fit=false] span{color:var(--muted)}
+.deck{display:grid;grid-template-columns:190px minmax(0,1fr);gap:28px;margin-top:18px}
+nav{display:grid;gap:6px;align-content:start}
+.count{font-weight:400;font-size:13px}
+.count::after{content:" 轮"}
+.plot{min-width:0}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0}
+.metrics div{display:flex;flex-direction:column}
+.metrics span{font-size:clamp(16px,2.7vw,24px);font-weight:650;line-height:1.4}
+.chart{width:100%;height:184px;position:relative;touch-action:pan-y}
+canvas{display:block;width:100%;height:100%}
+.slider{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;margin:10px 0}
+input{width:100%;accent-color:var(--accent);height:28px;margin:0;min-width:0}
+output{font-size:14px;white-space:nowrap;color:var(--accent);font-weight:600}
+.explain{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+code{word-break:break-all;display:block;font-size:13px;margin:4px 0 10px}
+details{margin-top:12px}
+summary{font-weight:600}
+footer{padding:0 4px}
+@media(max-width:730px){.deck{grid-template-columns:1fr;gap:20px}nav{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:18px 12px}section{padding:16px}.budget{gap:12px}.count{font-size:12px}}
+@media(max-width:540px){.budget{grid-template-columns:1fr;gap:10px}.slot{display:grid;grid-template-columns:1fr auto;align-items:center;padding-top:6px;border-width:2px}.slot small{grid-column:1/-1}.slot span{font-size:16px;margin:0}.slider{grid-template-columns:1fr;gap:0}.count::after{content:""}button{padding:6px 8px;min-height:44px}main{font-size:14px}.brand{font-size:18px}.model{font-size:12px}.metrics span{font-size:15px}.metrics small{font-size:12px}}
+@media print{body{background:white;color:#122943}main{padding:0}section{break-inside:avoid}.slider input,.row label{display:none}}
+</style>
+<main>
+<header>
+<div class="brand"><img width="44" height="44" alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMCAyMCIgd2lkdGg9IjMyMCIgaGVpZ2h0PSIzMjAiIHJvbGU9ImltZyI+CiAgPHRpdGxlPk1vcmVDb3JlIE9TPC90aXRsZT4KICA8cmVjdCB3aWR0aD0iMjAiIGhlaWdodD0iMjAiIHJ4PSI0LjUiIGZpbGw9IiMwQjE5MkMiLz4KICA8cGF0aCBmaWxsPSIjMjhENkJGIiBkPSJNNSA0aDEwdjFoLTEwek00IDVoMTJ2MWgtMTJ6TTMgNmgydjFoLTJ6TTE1IDZoMnYxaC0yek0yIDdoMnYxaC0yek0yIDhoMnYxaC0yek0yIDloMnYxaC0yek0yIDEwaDJ2MWgtMnpNMiAxMWgydjFoLTJ6TTIgMTJoMnYxaC0yek0zIDEzaDJ2MWgtMnpNMTUgMTNoMnYxaC0yek00IDE0aDEydjFoLTEyek01IDE1aDEwdjFoLTEweiIvPgogIDxwYXRoIGZpbGw9IiM3OEI5RkYiIGQ9Ik02IDdoMnYxaC0yek0xMiA3aDJ2MWgtMnpNNiA4aDN2MWgtM3pNMTEgOGgzdjFoLTN6TTYgOWg4djFoLTh6TTYgMTBoMnYxaC0yek05IDEwaDJ2MWgtMnpNMTIgMTBoMnYxaC0yek02IDExaDJ2MWgtMnpNMTIgMTFoMnYxaC0yek02IDEyaDJ2MWgtMnpNMTIgMTJoMnYxaC0yeiIvPgogIDxwYXRoIGZpbGw9IiNGRkI5NEQiIGQ9Ik0xNiA5aDJ2MWgtMnpNMTYgMTBoMnYxaC0yeiIvPgo8L3N2Zz4K">MoreCore OS <span class="version">0.2.0-rc1</span></div>
+<div class="model">AC880-PRO　/　hp26yz2　/　26 核　/　164.286 MHz</div>
+</header>
+<div class="intro">
+<h1>分段压力与重启记录</h1>
+<p>计算、内存与存储、网络各累计至少 10 分钟有效负载。20 次正常重启分 4 组完成，可以跨天安排。</p>
+</div>
+<section>
+<div class="row"><h2>一次能安排哪些测试</h2>
+<label>板卡空闲<select id="budget"><option value="5">5 分钟</option><option value="12">12 分钟</option><option selected value="15">15 分钟</option></select></label></div>
+<div class="budget">
+<div class="slot" data-min="4"><b>重启 1 组</b><span>约 4 分钟</span><small>5 次停机、磁盘检查与启动</small></div>
+<div class="slot" data-min="12"><b>计算或内存与 SD</b><span>各约 12 分钟</span><small>每次选一项，独立保存结果</small></div>
+<div class="slot" data-min="15"><b>网络与控制台</b><span>约 15 分钟</span><small>私网、局域网同时运行</small></div>
+</div>
+<p class="note" id="choices" aria-live="polite"></p>
+</section>
+<section>
+<div class="row"><h2>每轮耗时</h2><span class="tag" id="summary"></span></div>
+<div class="deck">
+<nav aria-label="选择压力段或重启组"></nav>
+<div class="plot">
+<div class="row"><b id="title"></b><small>单位为秒，纵轴从零开始</small></div>
+<div class="metrics"><div><small id="total-label">有效总时间</small><span id="total"></span></div><div><small>中位数</small><span id="mid"></span></div><div><small>最慢一轮</small><span id="max"></span></div></div>
+<div class="chart"><canvas id="chart" role="img" aria-label="逐轮用时，可用下方滑块查看各轮准确值"></canvas></div>
+<label class="slider"><input type="range" id="index" aria-label="查看轮次" min="1" value="1"><output id="detail" for="index"></output></label>
+<p class="note explain" id="scope"></p>
+</div>
+</div>
+</section>
+<footer>
+<p>预约时间包含检查与收尾的估算，实际以完整循环为准。短时压力不能排除慢速泄漏、热漂移或低频故障。长期运行可以自愿补测。</p>
+<details><summary>查看测量版本与复核范围</summary>
+<p>计时表保留每轮单调时钟间隔。完整验收还要核对启动编号、原始校验结果与主机身份。此页离线运行，无法控制板卡。</p>
+<p>位流 SHA-256</p><code>605c23cc210a8246b54e1275f1c470e8f3bf782e7ea9103f47a83212c68cd8b9</code><p>交付清单 SHA-256</p><code>94497eaed68c856277af7e5d4d567f0687b44dcb629a942b4392f667e3e9052f</code></details>
+</footer>
+</main>
+<script>
+"use strict";
+const data={"compute":[4470000,4620000,4430000,4690000,4640000,4390000,4590000,4560000,4700000,4640000,4650000,4630000,4660000,4360000,4550000,4620000,4340000,4390000,4580000,4620000,4650000,4660000,4650000,4680000,4700000,4680000,4640000,4680000,4720000,4310000,4740000,4440000,4610000,4470000,4680000,4660000,4690000,4680000,4330000,4630000,4690000,4660000,4360000,4520000,4720000,4470000,4620000,4640000,4610000,4680000,4490000,4640000,4680000,4630000,4680000,4480000,4780000,4670000,4630000,4400000,4740000,4530000,4460000,4470000,4360000,4430000,4700000,4690000,4420000,4370000,4500000,4720000,4410000,4940000,4710000,4720000,4410000,4690000,4670000,4640000,4540000,4680000,4670000,4610000,4390000,4740000,4680000,4550000,4700000,4560000,4630000,4580000,4510000,4720000,4680000,4680000,4670000,4480000,4710000,4650000,4670000,4670000,4810000,4640000,4650000,4650000,4700000,4680000,4390000,4700000,4690000,4730000,4700000,4710000,4750000,4640000,4400000,4660000,4730000,4680000,4810000,4650000,4580000,4430000,4710000,4710000,4400000,4630000,4430000,4570000,4710000],"memory":[43270000,43160000,43110000,43480000,43380000,42930000,42940000,43150000,42990000,43170000,42730000,42840000,43500000,43780000],"private":[2673742,1503415,1608228,1598337,2183110,2464569,2634347,1486922,1476157,1561131,2209375,1593939,1564279,1776550,2309152,1637225,2668333,1566182,1520227,1579445,1616663,1510171,1769391,2348847,2767059,1581307,1528048,1543498,2049713,2402313,1503073,1604200,1769876,2672661,2409212,1586396,1603373,1687455,3306524,1712779,1624059,2346634,3176628,1487354,1644132,1630858,2908839,3347944,1549192,1595884,2501939,2554927,2060917,1475061,1534377,1785540,2516997,2533908,1536486,1555719,2760805,2402705,1555083,1632566,1697198,2767817,2198754,1558159,1541961,1660632,1631083,1521779,1659987,2181122,2944011,1558365,1476147,1530779,2333112,2700355,1581034,1596587,2209428,2883977,1622184,1497541,1675823,2654775,2706351,1450441,1700708,2271551,2577194,1804725,1571438,1603577,2049309,2876461,1608141,1537438,2288884,2651405,1562811,1480910,1542239,2011549,2776052,1717700,1593615,1576502,2489988,1616895,1554958,1680443,2439666,2628095,1426877,1525560,1538534,2318302,1544254,1438168,1757694,2774823,2132949,1476795,1525886,1823807,2598738,2785409,1576054,1620609,2174998,2794837,1696210,1601200,1570009,2212868,2774205,1631993,1683880,2431770,2745782,1552198,1623000,1617715,2505328,3259096,1597522,1560825,2862970,2293291,1601426,1579773,1676969,2205520,2564609,2289564,1474863,1508112,2800640,2089687,1477693,1495567,1709549,3018709,2205629,1495123,1556678,1810711,1484731,1548470,1563459,2598179,2538423,1581062,1587594,1540179,2514179,2497152,1630432,1627756,2512529,2778295,1677256,1614688,1520612,2070487,2631132,2001505,1511551,2157295,2536914,2038978,1506170,1631572,1749572,2607119,2592766,1533281,1668217,2657991,2606435,1594667,1547600,1565590,2500264,2543073,1494007,1503096,2862427,2059239,1524660,1602138,2050390,3200154,1524270,1504251,1630610,2063664,1584917,1602220,1699519,2524927,2557680,2056581,1525959,1578148,1768589,2770578,1480279,1577697,1820919,2743010,2176526,1534877,1548174,1753668,2607336,2297274,1561569,1774419,2637420,2518498,1516216,1558378,1730740,2455284,2734167,1545045,1591982,2337455,2810714,1557730,1596540,1577032,2323585,2829181,1522709,1553429,2474421,2769876,1634234,1511300,1648946,2656986,2533133,1455158,1682404,1676172,1552661,1519165,1538005,2244674,2669812,1600068,1599239,1570800,2400754,2842577,1596217,1601203,2642741,2484099,1555526,1623432,1634302,2859896,2608882,1588136,1799830,2391025,2574035,1568940,1484957,1551179,2264749,2717282,1652740,1566000,2684528,2581600,1612300,1591519],"lan":[5031000,4960000,6153000,9273000,6713000,9485000,5647000,7445000,8222000,7486000,6396000,6862000,8569000,8610000,7849000,6862000,7106000,6327000,6920000,7106000,7191000,6801000,7978000,6789000,6914000,7010000,6876000,7456000,6074000,6990000,8685000,7014000,7140000,6872000,7819000,7026000,9138000,6840000,6955000,6821000,6922000,6873000,8198000,7282000,7725000,8167000,7163000,6735000,6537000,6897000,6430000,9077000,7141000,7265000,7053000,7601000,7769000,6970000,7165000,7707000,6792000,5981000,7070000,7091000,6827000,7385000,8042000,7166000,6746000,5154000,4887000,5049000,4809000,4871000,4940000,5036000,4951000,4832000,4741000,4760000,4882000,4884000,4907000,5052000,5699000,4910000,5027000,5527000,5888000,4691000],"group1":[37743000,36789000,36684000,37640000,37630000],"group2":[36668000,37551000,36795000,37546000,37567000],"group3":[37660000,37620000,37564000,37651000,36662000],"group4":[37484000,37583000,37443000,37534000,37426000]};
+const items={compute:"多核计算",memory:"内存与 SD",private:"私网",lan:"局域网",group1:"重启第 1 组",group2:"重启第 2 组",group3:"重启第 3 组",group4:"重启第 4 组"};
+const notes={compute:"逐核检查整数、浮点与线程同步，并核验 416 阶和 512 阶矩阵输出。",memory:"每轮核验 624 MiB 普通内存，申请并归还 63 MiB 连续共享池，校验 SD 持久文件。",private:"每轮校验 4 MiB 双向传输。控制台堵塞测试单独进行，不计入传输时间。",lan:"每轮交替使用 morecore.local 和 morecore 建立 SSH 连接，双向校验 8 MiB 数据。"};
+const $=id=>document.getElementById(id),canvas=$("chart"),ctx=canvas.getContext("2d");
+let selected="compute",vals=[],maximum=0,barStart=40,area=0;
+function plan(){
+  const limit=Number($("budget").value);
+  document.querySelectorAll(".slot").forEach(slot=>slot.dataset.fit=String(Number(slot.dataset.min)<=limit));
+  $("choices").textContent=({5:"这个窗口适合完成一组重启。",12:"可以选择一组重启、一段计算或一段内存与 SD 测试。",15:"可以选择上面任意一项。完成一段就能归还板卡。"})[limit];
+}
+function seconds(us){return (us/1e6).toFixed(3)}
+function draw(){
+  const {width:w,height:h}=canvas.getBoundingClientRect(),ratio=window.devicePixelRatio||1;
+  canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+  const style=getComputedStyle(document.documentElement),color=n=>style.getPropertyValue("--"+n).trim();
+  const base=h-24,top=12,cap=Math.ceil(maximum/1e6*1.04),idx=Number($("index").value)-1;
+  area=w-barStart-9;
+  const cx=i=>barStart+(i+.5)*area/vals.length,cy=us=>base-(base-top)*us/1e6/cap;
+  ctx.font="12px system-ui";ctx.textAlign="right";ctx.textBaseline="middle";
+  for(const v of [0,cap/2,cap]){
+    const y=cy(v*1e6);
+    ctx.fillStyle=color("line");ctx.fillRect(barStart,y,area,1);
+    ctx.fillStyle=color("muted");ctx.fillText(String(v),barStart-8,y);
+  }
+  ctx.textAlign="left";ctx.fillText("第 1 轮",barStart,h-8);
+  ctx.textAlign="right";ctx.fillText("第 "+vals.length+" 轮",barStart+area,h-8);
+  if(vals.length<25){
+    const bw=Math.min(42,area/vals.length*.7);
+    vals.forEach((v,i)=>{ctx.fillStyle=color(i===idx?"accent":"tick");ctx.fillRect(cx(i)-bw/2,cy(v),bw,base-cy(v))});
+  }else{
+    ctx.strokeStyle=color("tick");ctx.lineWidth=1.7;ctx.beginPath();
+    vals.forEach((v,i)=>i?ctx.lineTo(cx(i),cy(v)):ctx.moveTo(cx(i),cy(v)));ctx.stroke();
+  }
+  ctx.fillStyle=color("accent");ctx.fillRect(cx(idx)-.8,top,1.6,base-top);
+  ctx.beginPath();ctx.arc(cx(idx),cy(vals[idx]),4.5,0,Math.PI*2);ctx.fill();
+  $("detail").textContent="第 "+(idx+1)+" 轮　"+seconds(vals[idx])+" 秒";
+  $("index").setAttribute("aria-valuetext",$("detail").textContent);
+}
+function show(name){
+  selected=name;vals=data[name];const sorted=[...vals].sort((a,b)=>a-b),n=vals.length;
+  maximum=sorted[n-1];
+  document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.key===name)));
+  $("title").textContent=items[name]+" · "+n+" 轮";
+  $("total-label").textContent=name.startsWith("group")?"五轮合计":"有效总时间";
+  $("total").textContent=seconds(vals.reduce((a,b)=>a+b,0));
+  $("mid").textContent=seconds((sorted[Math.floor(n/2)]+sorted[Math.floor((n-1)/2)])/2);
+  $("max").textContent=seconds(maximum);
+  $("scope").textContent=notes[name]||"各轮均正常卸载持久盘，归还内存，只读检查文件系统，再启动并校验原文件和 SSH 身份。";
+  $("index").max=String(n);$("index").value=String(1+vals.indexOf(maximum));draw();
+}
+for(const [key,label] of Object.entries(items)){
+  const b=document.createElement("button"),n=document.createElement("span");
+  b.type="button";b.textContent=label;b.dataset.key=key;n.className="count";n.textContent=data[key].length;
+  b.append(n);b.addEventListener("click",()=>show(key));document.querySelector("nav").append(b);
+}
+$("summary").textContent=Object.values(data).reduce((s,a)=>s+a.length,0)+" 条逐轮记录";
+$("budget").addEventListener("change",plan);
+$("index").addEventListener("input",draw);
+canvas.addEventListener("pointerdown",e=>{
+  const pos=(e.clientX-canvas.getBoundingClientRect().left-barStart)/area;
+  $("index").value=String(Math.max(1,Math.min(vals.length,Math.floor(pos*vals.length)+1)));draw();
+});
+new ResizeObserver(draw).observe(canvas.parentNode);
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change",draw);
+plan();show(selected);
+</script>
+</html>

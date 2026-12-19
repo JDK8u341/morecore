@@ -1,4 +1,4 @@
-module mc_fabric #(parameter N=26)(
+module mc_fabric #(parameter N=26,PA=28)(
     input wire clk,reset,
     input wire [N-1:0] sel,irq,
     input wire [4:0] cmd,
@@ -73,7 +73,7 @@ module mc_fabric #(parameter N=26)(
                     x2<=x1;
                     i2<=i1[ID];
                 end
-                mc_core hart(.clk(clk),.reset(reset),.irq(i2),
+                mc_core #(.PA(PA)) hart(.clk(clk),.reset(reset),.irq(i2),
                      .retire_phase(rp[ID]),
                      .div_req(requests[u]),.div_operands(inputs[66*u+:66]),
                      .div_ack(completed[u]),

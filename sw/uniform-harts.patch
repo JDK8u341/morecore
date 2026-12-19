@@ -1,0 +1,34 @@
+--- a/arch/riscv/kernel/cpufeature.c
++++ b/arch/riscv/kernel/cpufeature.c
+@@ -586,10 +586,22 @@
+ 	void *dst;
+ 	void *src;
+ 	long speed = RISCV_HWPROBE_MISALIGNED_SLOW;
++	static long mc_speed = RISCV_HWPROBE_MISALIGNED_UNKNOWN;
++	bool uniform = of_machine_is_compatible("morecore,hp0-system-v2") ||
++		       of_machine_is_compatible("morecore,rv32-smp");
++	long known = READ_ONCE(mc_speed);
+ 
+ 	/* We are already set since the last check */
+ 	if (per_cpu(misaligned_access_speed, cpu) != RISCV_HWPROBE_MISALIGNED_UNKNOWN)
+ 		return;
++
++	/* All MoreCore harts instantiate the same RTL on one clock. Reuse
++	 * the first successful measurement, including for the boot hart
++	 * whose initcall runs after secondary CPU startup. */
++	if (uniform && known != RISCV_HWPROBE_MISALIGNED_UNKNOWN) {
++		per_cpu(misaligned_access_speed, cpu) = known;
++		return;
++	}
+ 
+ 	page = alloc_pages(GFP_NOWAIT, get_order(MISALIGNED_BUFFER_SIZE));
+ 	if (!page) {
+@@ -663,6 +675,8 @@
+ 		(speed == RISCV_HWPROBE_MISALIGNED_FAST) ? "fast" : "slow");
+ 
+ 	per_cpu(misaligned_access_speed, cpu) = speed;
++	if (uniform)
++		WRITE_ONCE(mc_speed, speed);
+ 
+ out:
+ 	__free_pages(page, get_order(MISALIGNED_BUFFER_SIZE));

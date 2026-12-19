@@ -1,0 +1,170 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>MoreCore OS · 分段验收计时</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--ink:#122943;--muted:#536779;--accent:#006c65;--line:#d5e1e7;--paper:#fff;--base:#f2f6f8;--tick:#24699d;--soft:#dcf1ed}
+@media(prefers-color-scheme:dark){:root{--ink:#e3ecf5;--muted:#a5b7ca;--accent:#56d9c7;--line:#304959;--paper:#102638;--base:#091a28;--tick:#89bff4;--soft:#163e44}}
+body{margin:0;background:var(--base);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:980px;margin:auto;padding:32px 24px}
+header,section,footer{margin-bottom:20px}
+header,.row,.brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+.brand{font-size:20px;font-weight:650;letter-spacing:.1px}
+.version{font:14px ui-monospace,monospace;color:var(--muted)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,3.7vw,34px);line-height:1.32}
+h2{font-size:18px}
+.note,small,footer,.model{color:var(--muted);font-size:14px}
+section{padding:22px 26px;background:var(--paper);border:1px solid var(--line);border-radius:18px}
+.intro{margin:24px 0 20px}
+.intro p{margin-top:7px}
+.tag{color:var(--accent);background:var(--soft);font-size:13px;padding:4px 10px;border-radius:20px;white-space:nowrap}
+select,button{font:inherit;border:1px solid var(--line);border-radius:9px;background:var(--paper);padding:7px 12px;color:inherit}
+select,button,summary{cursor:pointer}
+button{min-height:42px;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:8px}
+button[aria-pressed=true]{border-color:var(--accent);background:var(--soft);color:var(--accent);font-weight:650}
+button:hover,select:hover{border-color:var(--accent)}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--tick);outline-offset:3px}
+label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.budget{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:20px 0 10px}
+.slot{border-top:3px solid var(--accent);padding:10px 0 0}
+.slot b{font-weight:650}
+.slot span{display:block;color:var(--accent);font-size:20px;font-weight:600;margin:4px 0}
+.slot[data-fit=false]{border-color:var(--line)}
+.slot[data-fit=false] span{color:var(--muted)}
+.deck{display:grid;grid-template-columns:190px minmax(0,1fr);gap:28px;margin-top:18px}
+nav{display:grid;gap:6px;align-content:start}
+.count{font-weight:400;font-size:13px}
+.count::after{content:" 轮"}
+.plot{min-width:0}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0}
+.metrics div{display:flex;flex-direction:column}
+.metrics span{font-size:clamp(16px,2.7vw,24px);font-weight:650;line-height:1.4}
+.chart{width:100%;height:184px;position:relative;touch-action:pan-y}
+canvas{display:block;width:100%;height:100%}
+.slider{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;margin:10px 0}
+input{width:100%;accent-color:var(--accent);height:28px;margin:0;min-width:0}
+output{font-size:14px;white-space:nowrap;color:var(--accent);font-weight:600}
+.explain{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+code{word-break:break-all;display:block;font-size:13px;margin:4px 0 10px}
+details{margin-top:12px}
+summary{font-weight:600}
+footer{padding:0 4px}
+@media(max-width:730px){.deck{grid-template-columns:1fr;gap:20px}nav{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:18px 12px}section{padding:16px}.budget{gap:12px}.count{font-size:12px}}
+@media(max-width:540px){.budget{grid-template-columns:1fr;gap:10px}.slot{display:grid;grid-template-columns:1fr auto;align-items:center;padding-top:6px;border-width:2px}.slot small{grid-column:1/-1}.slot span{font-size:16px;margin:0}.slider{grid-template-columns:1fr;gap:0}.count::after{content:""}button{padding:6px 8px;min-height:44px}main{font-size:14px}.brand{font-size:18px}.model{font-size:12px}.metrics span{font-size:15px}.metrics small{font-size:12px}}
+@media print{body{background:white;color:#122943}main{padding:0}section{break-inside:avoid}.slider input,.row label{display:none}}
+</style>
+<main>
+<header>
+<div class="brand"><img width="44" height="44" alt="" src="data:image/svg+xml;base64,{{LOGO}}">MoreCore OS <span class="version">{{VERSION}}</span></div>
+<div class="model">{{MODEL}}</div>
+</header>
+<div class="intro">
+<h1>分段压力与重启记录</h1>
+<p>计算、内存与存储、网络各累计至少 10 分钟有效负载。20 次正常重启分 4 组完成，可以跨天安排。</p>
+</div>
+<section>
+<div class="row"><h2>一次能安排哪些测试</h2>
+<label>板卡空闲<select id="budget"><option value="5">5 分钟</option><option value="12">12 分钟</option><option selected value="15">15 分钟</option></select></label></div>
+<div class="budget">
+<div class="slot" data-min="4"><b>重启 1 组</b><span>约 4 分钟</span><small>5 次停机、磁盘检查与启动</small></div>
+<div class="slot" data-min="12"><b>计算或内存与 SD</b><span>各约 12 分钟</span><small>每次选一项，独立保存结果</small></div>
+<div class="slot" data-min="15"><b>网络与控制台</b><span>约 15 分钟</span><small>私网、局域网同时运行</small></div>
+</div>
+<p class="note" id="choices" aria-live="polite"></p>
+</section>
+<section>
+<div class="row"><h2>每轮耗时</h2><span class="tag" id="summary"></span></div>
+<div class="deck">
+<nav aria-label="选择压力段或重启组"></nav>
+<div class="plot">
+<div class="row"><b id="title"></b><small>单位为秒，纵轴从零开始</small></div>
+<div class="metrics"><div><small id="total-label">有效总时间</small><span id="total"></span></div><div><small>中位数</small><span id="mid"></span></div><div><small>最慢一轮</small><span id="max"></span></div></div>
+<div class="chart"><canvas id="chart" role="img" aria-label="逐轮用时，可用下方滑块查看各轮准确值"></canvas></div>
+<label class="slider"><input type="range" id="index" aria-label="查看轮次" min="1" value="1"><output id="detail" for="index"></output></label>
+<p class="note explain" id="scope"></p>
+</div>
+</div>
+</section>
+<footer>
+<p>预约时间包含检查与收尾的估算，实际以完整循环为准。短时压力不能排除慢速泄漏、热漂移或低频故障。长期运行可以自愿补测。</p>
+<details><summary>查看测量版本与复核范围</summary>
+<p>计时表保留每轮单调时钟间隔。完整验收还要核对启动编号、原始校验结果与主机身份。此页离线运行，无法控制板卡。</p>
+<p>位流 SHA-256</p><code>{{BIT}}</code><p>交付清单 SHA-256</p><code>{{MANIFEST}}</code></details>
+</footer>
+</main>
+<script>
+"use strict";
+const data={{TIMES}};
+const items={compute:"多核计算",memory:"内存与 SD",private:"私网",lan:"局域网",group1:"重启第 1 组",group2:"重启第 2 组",group3:"重启第 3 组",group4:"重启第 4 组"};
+const notes={compute:"逐核检查整数、浮点与线程同步，并核验 416 阶和 512 阶矩阵输出。",memory:"每轮核验 624 MiB 普通内存，申请并归还 63 MiB 连续共享池，校验 SD 持久文件。",private:"每轮校验 4 MiB 双向传输。控制台堵塞测试单独进行，不计入传输时间。",lan:"每轮交替使用 morecore.local 和 morecore 建立 SSH 连接，双向校验 8 MiB 数据。"};
+const $=id=>document.getElementById(id),canvas=$("chart"),ctx=canvas.getContext("2d");
+let selected="compute",vals=[],maximum=0,barStart=40,area=0;
+function plan(){
+  const limit=Number($("budget").value);
+  document.querySelectorAll(".slot").forEach(slot=>slot.dataset.fit=String(Number(slot.dataset.min)<=limit));
+  $("choices").textContent=({5:"这个窗口适合完成一组重启。",12:"可以选择一组重启、一段计算或一段内存与 SD 测试。",15:"可以选择上面任意一项。完成一段就能归还板卡。"})[limit];
+}
+function seconds(us){return (us/1e6).toFixed(3)}
+function draw(){
+  const {width:w,height:h}=canvas.getBoundingClientRect(),ratio=window.devicePixelRatio||1;
+  canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+  const style=getComputedStyle(document.documentElement),color=n=>style.getPropertyValue("--"+n).trim();
+  const base=h-24,top=12,cap=Math.ceil(maximum/1e6*1.04),idx=Number($("index").value)-1;
+  area=w-barStart-9;
+  const cx=i=>barStart+(i+.5)*area/vals.length,cy=us=>base-(base-top)*us/1e6/cap;
+  ctx.font="12px system-ui";ctx.textAlign="right";ctx.textBaseline="middle";
+  for(const v of [0,cap/2,cap]){
+    const y=cy(v*1e6);
+    ctx.fillStyle=color("line");ctx.fillRect(barStart,y,area,1);
+    ctx.fillStyle=color("muted");ctx.fillText(String(v),barStart-8,y);
+  }
+  ctx.textAlign="left";ctx.fillText("第 1 轮",barStart,h-8);
+  ctx.textAlign="right";ctx.fillText("第 "+vals.length+" 轮",barStart+area,h-8);
+  if(vals.length<25){
+    const bw=Math.min(42,area/vals.length*.7);
+    vals.forEach((v,i)=>{ctx.fillStyle=color(i===idx?"accent":"tick");ctx.fillRect(cx(i)-bw/2,cy(v),bw,base-cy(v))});
+  }else{
+    ctx.strokeStyle=color("tick");ctx.lineWidth=1.7;ctx.beginPath();
+    vals.forEach((v,i)=>i?ctx.lineTo(cx(i),cy(v)):ctx.moveTo(cx(i),cy(v)));ctx.stroke();
+  }
+  ctx.fillStyle=color("accent");ctx.fillRect(cx(idx)-.8,top,1.6,base-top);
+  ctx.beginPath();ctx.arc(cx(idx),cy(vals[idx]),4.5,0,Math.PI*2);ctx.fill();
+  $("detail").textContent="第 "+(idx+1)+" 轮　"+seconds(vals[idx])+" 秒";
+  $("index").setAttribute("aria-valuetext",$("detail").textContent);
+}
+function show(name){
+  selected=name;vals=data[name];const sorted=[...vals].sort((a,b)=>a-b),n=vals.length;
+  maximum=sorted[n-1];
+  document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.key===name)));
+  $("title").textContent=items[name]+" · "+n+" 轮";
+  $("total-label").textContent=name.startsWith("group")?"五轮合计":"有效总时间";
+  $("total").textContent=seconds(vals.reduce((a,b)=>a+b,0));
+  $("mid").textContent=seconds((sorted[Math.floor(n/2)]+sorted[Math.floor((n-1)/2)])/2);
+  $("max").textContent=seconds(maximum);
+  $("scope").textContent=notes[name]||"各轮均正常卸载持久盘，归还内存，只读检查文件系统，再启动并校验原文件和 SSH 身份。";
+  $("index").max=String(n);$("index").value=String(1+vals.indexOf(maximum));draw();
+}
+for(const [key,label] of Object.entries(items)){
+  const b=document.createElement("button"),n=document.createElement("span");
+  b.type="button";b.textContent=label;b.dataset.key=key;n.className="count";n.textContent=data[key].length;
+  b.append(n);b.addEventListener("click",()=>show(key));document.querySelector("nav").append(b);
+}
+$("summary").textContent=Object.values(data).reduce((s,a)=>s+a.length,0)+" 条逐轮记录";
+$("budget").addEventListener("change",plan);
+$("index").addEventListener("input",draw);
+canvas.addEventListener("pointerdown",e=>{
+  const pos=(e.clientX-canvas.getBoundingClientRect().left-barStart)/area;
+  $("index").value=String(Math.max(1,Math.min(vals.length,Math.floor(pos*vals.length)+1)));draw();
+});
+new ResizeObserver(draw).observe(canvas.parentNode);
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change",draw);
+plan();show(selected);
+</script>
+</html>

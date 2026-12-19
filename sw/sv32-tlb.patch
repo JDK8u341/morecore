@@ -1,0 +1,44 @@
+--- a/arch/riscv/mm/tlbflush.c
++++ b/arch/riscv/mm/tlbflush.c
+@@ -11,6 +11,41 @@
+  * than the threshold below.
+  */
+ static unsigned long tlb_flush_all_threshold __read_mostly = 64;
++
++/* CPU properties, independent of the PS, the HP0 driver and DDR banks.
++ * Probe only a side-effect-free SBI function. Unknown firmware and
++ * mc_mmu=off keep the stock Sv32 behaviour. */
++#define MC_SBI_EXT             0x09004d43
++#define MC_SBI_MMU_CAPS        4
++#define MC_FIRST_PTE_VISIBLE   BIT(0)
++#define MC_SFENCE_FULL         BIT(1)
++bool mc_first_pte_visible __ro_after_init;
++static bool mc_mmu_off __initdata;
++
++static int __init mc_disable_mmu_opts(char *arg)
++{
++	mc_mmu_off = true;
++	return 1;
++}
++__setup("mc_mmu=off", mc_disable_mmu_opts);
++
++static int __init mc_mmu_init(void)
++{
++	struct sbiret caps;
++
++	if (mc_mmu_off || sbi_probe_extension(MC_SBI_EXT) <= 0)
++		return 0;
++	caps = sbi_ecall(MC_SBI_EXT, MC_SBI_MMU_CAPS, 0, 0, 0, 0, 0, 0);
++	if (caps.error)
++		return 0;
++	mc_first_pte_visible = !!(caps.value & MC_FIRST_PTE_VISIBLE);
++	if (caps.value & MC_SFENCE_FULL)
++		tlb_flush_all_threshold = 1;
++	pr_info("morecore: first PTE visible=%u local flush threshold=%lu\n",
++		mc_first_pte_visible, tlb_flush_all_threshold);
++	return 0;
++}
++early_initcall(mc_mmu_init);
+ 
+ static void local_flush_tlb_range_threshold_asid(unsigned long start,
+ 						 unsigned long size,

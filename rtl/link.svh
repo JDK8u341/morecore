@@ -9,7 +9,8 @@ localparam [3:0]
   FETCH=0, TRANSLATE_R=1, TRANSLATE_W=2, READ_LINE=3, OWN_LINE=4,
   ASSIST=5, INTERRUPT=6, UNALIGNED=7, BAD_PC=8;
 localparam [2:0] REFILL_I=0, REFILL_D=1, REFILL_X=2, LOAD=3, EXCLUSIVE=4, UPDATE=5;
-// PAGE_COUNT returns the physical page in [27:12] and the low
+localparam [2:0] CLEAN_INVALIDATE=6, ZERO_LINE=7;
+// PAGE_COUNT returns the physical page in [PA-1:12] and the low
 // retirement count in [7:0]. The previous VA reply supplies the offset.
 // Command is sampled on edge N. The controller sees a register read at N+5
 // or a BRAM (DRAIN) read at N+6. See fabric.sv.

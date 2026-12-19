@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // Exercise the single-word PS aperture, independently of the DDR master.
-module gp0_tb;
+module gp0_tb #(parameter [31:0] BASE=32'h40000000);
     reg clk=0,reset=1;
     reg [31:0] awaddr=0,araddr=0,wdata=0;
     reg [11:0] awid=0,arid=0;
@@ -17,7 +17,7 @@ module gp0_tb;
     wire [31:0] rd=32'h65200000 | ra;
     integer writes=0,reads=0;
     always #5 clk=~clk;
-    mc_gp0 dut(.*);
+    mc_gp0 #(.BASE(BASE)) dut(.*);
     always @(posedge clk) begin
         if(commit) begin
             if(wa!=awaddr[12:0] || wd!=wdata) $fatal(1,"misdirected write");
@@ -31,7 +31,7 @@ module gp0_tb;
         begin
             @(negedge clk);
             first=writes;
-            awaddr=32'h40000000+((index*4)&8191);
+            awaddr=BASE+((index*4)&8191);
             awid=$urandom; awlen=0; awsize=2;
             wdata=$urandom; wstrb=15;
             case(index%13)
@@ -76,7 +76,7 @@ module gp0_tb;
         reg [31:0] expect_data;
         begin
             @(negedge clk); first=reads;
-            araddr=32'h40000000+((index*4)&4095);
+            araddr=BASE+((index*4)&4095);
             arid=$urandom; arlen=0; arsize=2;
             case(index%11)
                 2: araddr=araddr+1;

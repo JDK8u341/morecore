@@ -1,0 +1,37 @@
+#!/bin/sh
+# BusyBox udhcpc callback. Keep management routes independent of DHCP.
+[ "$interface" = eth0 ] || exit 1
+withdraw() {
+    if [ -s /run/mcname.pid ]; then
+        pid=$(cat /run/mcname.pid)
+        if [ "$(cat /proc/"$pid"/comm 2>/dev/null)" = mcname ]; then
+            kill "$pid" 2>/dev/null || :
+        fi
+        rm -f /run/mcname.pid /run/mcname.ip
+    fi
+}
+case "$1" in
+    deconfig|nak)
+        withdraw
+        ip -4 addr flush dev eth0
+        : >/etc/resolv.conf
+        ;;
+    renew|bound)
+        if [ "$(cat /run/mcname.ip 2>/dev/null)" != "$ip" ]; then withdraw; fi
+        ifconfig eth0 "$ip" netmask "${subnet:-255.255.255.0}" up || exit 1
+        ip route del default dev eth0 2>/dev/null || :
+        for gw in $router; do
+            ip route add default via "$gw" dev eth0 && break
+        done
+        : >/etc/resolv.conf
+        for addr in $dns; do
+            printf 'nameserver %s\n' "$addr" >>/etc/resolv.conf
+        done
+        echo "PL eth0 $ip"
+        if [ ! -s /run/mcname.pid ] || ! kill -0 "$(cat /run/mcname.pid)" 2>/dev/null; then
+            echo "$ip" >/run/mcname.ip
+            mcname </dev/null >/run/mcname.log 2>&1 &
+            echo "$!" >/run/mcname.pid
+        fi
+        ;;
+esac

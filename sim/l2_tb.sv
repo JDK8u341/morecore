@@ -3,9 +3,10 @@
 // remembers the latest contents even when DDR is stale.
 `timescale 1ns/1ps
 module l2_tb;
-    reg clk=0,reset=1,start=0,modify=0,overwrite=0;
+    reg clk=0,reset=1,start=0,modify=0,overwrite=0,purge=0;
     reg [27:6] addr;
-    wire ready,initialized;
+    wire ready,initialized,refill_word,available;
+    reg look=0,accept=0,discard=0;
     reg [3:0] ridx,widx;
     wire [31:0] rdata;
     reg wen=0;
@@ -44,6 +45,7 @@ module l2_tb;
             end
         end
     end
+    integer early=0,discarded=0;
     task automatic access_line(input [13:0] id,input [1:0] op);
         integer k;
         reg [31:0] value;
@@ -51,16 +53,40 @@ module l2_tb;
         begin
             @(negedge clk);
             addr={id[13:10],8'h69,id[9:0]};
+            // Read-only probes consume an early hit even when the L2
+            // is dirty. Some write probes are redirected to a different
+            // set or tag after the initial lookup (dirty L1 victims).
+            if(op==3) addr[24]=~addr[24];
+            if(op==2) addr[7]=~addr[7];
+            look=1; ridx=0;
+            @(negedge clk); look=0;
+            repeat(4) @(negedge clk);
+            addr={id[13:10],8'h69,id[9:0]};
             start=1;modify=|op;overwrite=op==3;
+            accept=!modify && available;
+            if(available && !accept) discarded=discarded+1;
+            if(accept) ridx=1;
             @(negedge clk);start=0;
-            while(!ready) @(negedge clk);
-            if(!overwrite) begin
-                for(k=0;k<17;k=k+1) begin
-                    ridx=k;
+            if(accept) begin
+                early=early+1; accept=0;
+                for(k=0;k<16;k=k+1) begin
+                    if(rdata!==model[id][32*k+:32])
+                        $fatal(1,"early read %x word %d",id,k);
+                    if(k==1 && !ready) $fatal(1,"late L2 tag commit");
+                    checks=checks+1;
+                    ridx=k+2;
                     @(negedge clk);
-                    if(k && rdata!==model[id][32*(k-1)+:32])
-                        $fatal(1,"read line %x word %d got %x expected %x",id,k-1,rdata,model[id][32*(k-1)+:32]);
-                    if(k) checks=checks+1;
+                end
+            end else begin
+                while(!ready) @(negedge clk);
+                if(!overwrite) begin
+                    for(k=0;k<17;k=k+1) begin
+                        ridx=k;
+                        @(negedge clk);
+                        if(k && rdata!==model[id][32*(k-1)+:32])
+                            $fatal(1,"read line %x word %d got %x expected %x",id,k-1,rdata,model[id][32*(k-1)+:32]);
+                        if(k) checks=checks+1;
+                    end
                 end
             end
             changes=overwrite ? '1 : $urandom;
@@ -71,6 +97,22 @@ module l2_tb;
                 @(negedge clk);
             end
             wen=0;
+        end
+    endtask
+    task automatic handoff(input [13:0] id);
+        integer prev_reads;
+        begin
+            @(negedge clk);
+            addr={id[13:10],8'h69,id[9:0]};
+            prev_reads=reads;
+            start=1; modify=0; overwrite=0; purge=1;
+            @(negedge clk); start=0; purge=0;
+            while(!ready) @(negedge clk);
+            if(memory[id]!==model[id] || reads!=prev_reads)
+                $fatal(1,"failed release of %x",id);
+            // A subsequent lookup must observe new data written by ARM.
+            memory[id][127:0]={$urandom,$urandom,$urandom,$urandom};
+            model[id]=memory[id];
         end
     endtask
     integer i,j,seed=58439;
@@ -92,11 +134,18 @@ module l2_tb;
             location=$urandom_range(0,14335);
             if(i%3==0) location[9:4]=0;
             access_line(location,$urandom_range(0,3));
+            if(i%7==0) begin
+                handoff(location);
+                handoff(location);
+                access_line(location,0);
+            end
         end
         // The two remaining physical tags evict both ways of every set.
         for(i=14336;i<16384;i=i+1) access_line(i,0);
         for(i=0;i<16384;i=i+1)
             if(memory[i]!==model[i]) $fatal(1,"memory mismatch %x",i);
+        if(early<100 || discarded<100) $fatal(1,"insufficient speculative coverage");
+        $display("L2 tagged early %d redirected or modified %d",early,discarded);
         $display("L2 PASS %d compared words, misses %d DDR reads %d writes %d",checks,misses,reads,writes);
         $finish;
     end

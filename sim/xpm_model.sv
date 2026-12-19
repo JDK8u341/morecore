@@ -36,10 +36,10 @@ module xpm_fifo_async #(parameter FIFO_MEMORY_TYPE="",FIFO_WRITE_DEPTH=128,
     READ_MODE="fwft",FIFO_READ_LATENCY=0,USE_ADV_FEATURES="0000",
     READ_DATA_WIDTH=8,WRITE_DATA_WIDTH=8)(
     input wire rst,wr_clk,rd_clk,wr_en,rd_en,injectsbiterr,injectdbiterr,sleep,
-    input wire [7:0] din,output wire [7:0] dout,
+    input wire [WRITE_DATA_WIDTH-1:0] din,output wire [READ_DATA_WIDTH-1:0] dout,
     output wire full,empty,wr_rst_busy,rd_rst_busy);
     localparam W=$clog2(FIFO_WRITE_DEPTH);
-    reg [7:0] mem[0:FIFO_WRITE_DEPTH-1];
+    reg [WRITE_DATA_WIDTH-1:0] mem[0:FIFO_WRITE_DEPTH-1];
     reg [W:0] head=0,tail=0;
     reg [W:0] read_tail=0,write_head=0,tail_q=0,head_q=0;
     always @(posedge wr_clk) begin tail_q<=tail; read_tail<=tail_q; end

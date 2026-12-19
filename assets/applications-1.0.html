@@ -1,0 +1,145 @@
+.overview{padding:22px 0 20px}
+.overview p{margin-top:6px;max-width:64em}
+.caption{font-size:13px;color:var(--muted)}
+#builds{margin:19px 0 13px}
+#builds span{font-size:clamp(18px,3vw,27px);white-space:nowrap}
+#builds small{font-size:14px}
+.table-wrap{overflow:auto}
+table{font-size:14px;width:100%;border-collapse:collapse;text-align:right}
+th{font-weight:600}
+td,th{padding:6px 4px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+.app-row{display:grid;grid-template-columns:minmax(74px,115px) 1fr minmax(70px,115px);gap:12px;align-items:center;margin-top:14px}
+.app-row strong{text-align:right;font-weight:600}
+.barguide{height:15px;background:var(--base);border-radius:3px}
+.barguide span{display:block;height:100%;border-radius:3px;background:var(--tick)}
+.app-row:first-child .barguide span{background:var(--accent)}
+.pick{display:flex;gap:12px;flex-wrap:wrap;margin:15px 0 18px}
+.pick label{gap:6px;font-size:14px}
+.callout{font-size:18px;font-weight:600;margin-top:17px}
+.search-data{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin:14px 0}
+.search-data p{margin:0 0 5px;font-weight:500;color:var(--muted)}
+#trials summary{margin:12px 0 7px}
+#clocks summary{font-size:14px;margin-bottom:8px}
+#clocks p{margin:7px 0}
+#clocks strong{color:var(--accent);white-space:nowrap}
+#clocks .tag{white-space:normal}
+#clocks .note{font-size:13px}
+#clocks .table-wrap{margin:10px 0}
+@media(max-width:370px){#builds .slot{flex-wrap:wrap}}
+@media(max-width:630px){.search-data{grid-template-columns:1fr;gap:18px} .app-row{grid-template-columns:72px 1fr 74px;gap:8px;font-size:14px}.pick{gap:8px}.pick label{justify-content:space-between;width:100%}.pick select{max-width:74%;min-height:44px} #builds{display:flex;flex-direction:column;gap:13px} #builds .slot{display:flex;align-items:baseline;justify-content:space-between} #builds .slot span{font-size:20px}.callout{font-size:16px}th,td{padding:6px 2px}.table-wrap table{font-size:13px}}
+<!-- CONTENT -->
+<div class="overview">
+<h1>MoreCore OS 1.0 实板结果</h1>
+<p>PL 独立运行 26 核 RV32IMAFD Linux，25 Hz 调度节拍。PS 在启动时授时，提供 512 MiB 普通内存扩展、64 MiB 连续池、SD 和网络。</p>
+</div>
+<section>
+<div class="row"><h2>PL 原生编译</h2><span class="tag">Lua 5.4.8 · 3 轮中位数</span></div>
+<div class="budget" id="builds">
+<div class="slot"><b>全量构建</b><span id="full"></span></div>
+<div class="slot"><b>修改一个源文件</b><span id="edit"></span></div>
+<div class="slot"><b>无改动</b><span id="noop"></span></div>
+</div>
+<p class="note">GCC 14.3.0 PGO，-O2，3 个并发任务，384 MiB 内存盘，编译缓存关闭。全量构建含 34 次编译和 2 次链接，计入 Make 及子进程。</p>
+<details id="trials"><summary>逐轮用时及全核整数吞吐</summary>
+<div class="table-wrap"><table aria-label="原生编译逐轮用时，秒"><thead><tr><th>轮次</th><th>全量 / 秒</th><th>重编 / 秒</th><th>无改动 / 秒</th></tr></thead><tbody id="build-table"></tbody></table></div>
+<p class="note explain">Dhrystone 2.1 实测 <b id="dmips"></b> DMIPS。每核 300 万次，全 26 核 15 轮中位数。禁用内联和 LTO，保留常量 strcpy 展开。</p>
+</details>
+</section>
+<section>
+<div class="row"><h2>矩阵乘法要用多少核</h2><span class="tag">每次乘法用时 · 毫秒</span></div>
+<div class="pick">
+<label>比较<select id="compare"><option value="13">13 核与 26 核</option><option value="auto">自动选择与 26 核</option></select></label>
+<label>阶数<select id="size"><option>104</option><option>416</option><option selected>512</option></select></label>
+<label>模式<select id="calls"><option value="1">单次完整调用</option><option value="4">同一计划调用 4 次</option></select></label>
+</div>
+<div id="bars"></div>
+<p class="callout" id="difference" aria-live="polite"></p>
+<p id="basis" class="note"></p>
+</section>
+<section>
+<div class="row"><h2>数字检索的吞吐和延迟</h2><span class="tag">Optdigits · 1,797 条查询</span></div>
+<div class="search-data">
+<div><p>批量处理 · 按查询分工</p>
+<table aria-label="批量检索"><thead><tr><th>线程</th><th>整批中位 / 毫秒</th></tr></thead><tbody id="batches"></tbody></table></div>
+<div><p>交互检索 · 单个进程内的并发请求</p>
+<table aria-label="交互检索"><thead><tr><th>客户端</th><th>请求 / 秒</th><th>P95 / 毫秒</th></tr></thead><tbody id="traffic"></tbody></table></div>
+</div>
+<p class="note">模型已载入。并发测试每个客户端一次发出一条请求，不计网络耗时。每个并发度正序、逆序各测一轮，逐条复核最近邻编号和距离。</p>
+</section>
+<section>
+<div class="row"><h2>普通内存的读回与校验</h2><span class="tag">8 线程 · 每轮 624 MiB</span></div>
+<div class="table-wrap"><table aria-label="8 线程内存实测速率，单位为每秒 MiB"><thead><tr><th>操作</th><th>最低</th><th>中位</th><th>最高</th></tr></thead><tbody id="memory-rates"></tbody></table></div>
+<p class="note explain" id="memory-detail"></p>
+<p class="note">单位 MiB/s。PL 先填充普通内存，再按物理页所在位置逐字检查。包含线程同步及校验开销，不能用来推算总线峰值。连续共享池独立分配。</p>
+</section>
+<section id="clocks">
+<div class="row"><h2>PS 授时与网络传输</h2><span class="tag" id="boot-count"></span></div>
+<p>每轮启动都先从 PS 取得时间，再挂载 SD。此后 PL 用自己的时钟计时。恢复系统后测得 PL 与 PS 的时间差约为 <strong id="offset"></strong>。</p>
+<p class="note" id="uncertainty"></p>
+<details><summary>查看各次重启的时间读数</summary>
+<p class="note">PS 发出查询和收到回复之间是采样窗口。PL 读数以窗口起点为零，包含执行命令前的等待。它与上面的运行时钟差分别测量。</p>
+<div class="table-wrap"><table aria-label="每次启动后的时间检查，单位为毫秒"><thead><tr><th>组 / 轮</th><th>来源</th><th>窗口 / 毫秒</th><th>PL 读数 / 毫秒</th></tr></thead><tbody id="boot-table"></tbody></table></div>
+</details>
+<div class="table-wrap"><table aria-label="双向传输的实测速度中位数，单位为每秒 MiB"><thead><tr><th>链路</th><th>各方向 MiB</th><th>传入 PL</th><th>传出 PL</th></tr></thead><tbody id="network"></tbody></table></div>
+<p class="note">速率为各轮中位数，单位 MiB/s。私网连接 PS，局域网连接工作站。每轮局域网测试由 SSH 启动，合成数据另走 TCP。两条链路同时施压，各轮都校验双向数据。</p>
+</section>
+<!-- SCRIPT -->
+{
+  const info={{SUMMARY}};
+  const addRow=(id,cells)=>{
+    const row=document.createElement("tr");
+    cells.forEach(value=>{const td=document.createElement("td");td.textContent=value;row.append(td)});
+    $(id).append(row);
+  };
+  const keys=["full","edit","noop"];
+  info.native.forEach((a,i)=>{
+    const us=[...a].sort((x,y)=>x-y)[1];
+    $(keys[i]).textContent=(i===0?Math.floor(us/60000000)+" 分 "+(us%60000000/1e6).toFixed(2):(us/1e6).toFixed(3))+" 秒";
+  });
+  for(let i=0;i<3;i++)addRow("build-table",[i+1,...info.native.map(a=>(a[i]/1e6).toFixed(3))]);
+  $("dmips").textContent=info.dmips.toFixed(3);
+  info.batch.forEach(([h,t])=>addRow("batches",[h,t.toFixed(3)]));
+  info.traffic.forEach(([n,r,p])=>addRow("traffic",[n,r.toFixed(2),p.toFixed(3)]));
+  const memoryMedian=info.memory[0].map((_,i)=>{
+    const col=info.memory.map(row=>row[i]).sort((a,b)=>a-b);
+    const mid=(col[Math.floor((col.length-1)/2)]+col[Math.floor(col.length/2)])/2;
+    if(i<3)addRow("memory-rates",[
+      ["首次填充","本地读验","扩展读验"][i],col[0].toFixed(2),mid.toFixed(3),col[col.length-1].toFixed(2)
+    ]);
+    return mid;
+  });
+  const gap=100*(1-memoryMedian[2]/memoryMedian[1]);
+  $("memory-detail").textContent=info.memory.length+" 轮里，PS 扩展页读验速度的中位数比 PL 本地页"+(gap>0?"低":"高")+"约 "+Math.abs(gap).toFixed(1)+"%。申请 63 MiB 连续共享内存的中位用时为 "+memoryMedian[3]+" 毫秒。";
+  const [count,span,delta]=info.offset;
+  $("offset").textContent=(delta>0?"+":"")+(delta/1e6).toFixed(4)+" 毫秒";
+  $("boot-count").textContent=info.boots.length+" 次重启均由 PS 授时";
+  $("uncertainty").textContent="按 PL 减 PS 计算。取 "+count+" 次只读查询中往返最短的一次，以区间中点估算。该次往返 "+(span/1e6).toFixed(4)+" 毫秒，单次估算无法反映长期漂移。";
+  info.boots.forEach(([group,round,windowMs,plMs])=>addRow("boot-table",[group+" / "+round,"PS",windowMs,plMs]));
+  info.rates.forEach(([mib,inbound,outbound],i)=>addRow("network",[i?"局域网":"私网",mib,inbound.toFixed(3),outbound.toFixed(3)]));
+  function compare(){
+    const key=$("compare").value,n=Number($("size").value),calls=Number($("calls").value);
+    const [,,,a,b]=info.matrix.find(([type,repeat,size])=>type===key&&repeat===calls&&size===n);
+    $("bars").replaceChildren();
+    for(const pair of [a,b]){
+      const line=document.createElement("div"),guide=document.createElement("div"),bar=document.createElement("span"),v=document.createElement("strong");
+      line.className="app-row";guide.className="barguide";
+      line.append((key==="auto"&&pair===a?"自动 ":"")+pair[0]+" 核");
+      bar.style.width=(pair[1]/Math.max(a[1],b[1])*100)+"%";
+      v.textContent=pair[1].toFixed(3);
+      guide.append(bar);line.append(guide,v);$("bars").append(line);
+    }
+    const delta=100*(1-b[1]/a[1]),lead=key==="13"?"26 核相对 13 核":"固定 26 核相对自动选择";
+    const ratio=key==="13"?delta:100*(1-a[1]/b[1]);
+    $("difference").textContent=(key==="13"?lead:"自动选择相对固定 26 核")+"，用时"+(ratio>0?"减少 ":"增加 ")+Math.abs(ratio).toFixed(1)+"%。";
+    if(a[0]===b[0])$("difference").textContent="两种模式均使用 26 核，相差 "+Math.abs(ratio).toFixed(1)+"%。";
+    $("basis").textContent=(key==="13"?"6":"4")+" 轮交替测量的中位数。包含线程创建、输入打包、乘加、写回和关闭。"+(calls===4?"同一计划完成 4 次乘法后按次均摊。":"每次都新建并关闭计划。");
+  }
+  $("compare").addEventListener("change",()=>{
+    const n=Number($("size").value),sizes=$("compare").value==="13"?[104,416,512]:[64,104,160,208,256,320,384,416,512];
+    $("size").replaceChildren(...sizes.map(v=>new Option(String(v),String(v))));
+    $("size").value=String(sizes.includes(n)?n:512);compare();
+  });
+  ["size","calls"].forEach(id=>$(id).addEventListener("change",compare));
+  compare();
+}

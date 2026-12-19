@@ -1,0 +1,47 @@
+--- a/lib/sbi/sbi_ecall.c
++++ b/lib/sbi/sbi_ecall.c
+@@ -165,8 +165,36 @@
+ 	return 0;
+ }
+ 
++#include "mc_rtc_model.h"
++/* Test-only. QEMU maps the same coherent file into both processes.
++ * Actual invalidation and HP0 transport are covered by the RTL test. */
++static int mc_sync(unsigned long ext, unsigned long fid,
++                   struct sbi_trap_regs *regs, struct sbi_ecall_return *out)
++{
++	if (fid == 5) {
++		out->value = mc_rtc_model(regs->a0);
++		return 0;
++	}
++	/* Test the guest first-touch path on coherent QEMU RAM. */
++	if (fid == 4) {
++		out->value = 3;
++		return 0;
++	}
++	if (fid || (regs->a0 >> 26) != 0x27 || (regs->a0 & 63) ||
++	    regs->a1 > 63 || ((regs->a0 >> 6) & 63) + regs->a1 > 63)
++		return SBI_EINVAL;
++	__asm__ volatile("fence rw,rw" ::: "memory");
++	return 0;
++}
++
+ int sbi_ecall_init(void)
+ {
++	static struct sbi_ecall_extension sync = {
++		.name = "mcsync",
++		.extid_start = 0x09004d43,
++		.extid_end = 0x09004d43,
++		.handle = mc_sync,
++	};
+ 	int ret;
+ 	struct sbi_ecall_extension *ext;
+ 	unsigned long i;
+@@ -181,5 +209,5 @@
+ 			return ret;
+ 	}
+ 
+-	return 0;
+-}
++	return sbi_ecall_register_extension(&sync);
++}

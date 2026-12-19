@@ -1,7 +1,14 @@
 // Ordered service engine for precise exceptions, page walks, cache misses
 // and shared execution units. Independent integer pipelines never use this
 // path for an ordinary arithmetic, branch, or cache-hit load/store.
-module mc_hub #(parameter N=26)(
+module mc_hub #(parameter N=26,PA=28)(
+`ifdef MC_PL_I2C
+    input wire [1:0] i2c_in,
+    output wire [1:0] i2c_float,
+`endif
+`ifdef MC_HP0
+    input wire host_event,
+`endif
     input wire clk,reset,init_done,
     input wire [31:0] entry,
     input wire [N-1:0] pending,
@@ -15,7 +22,7 @@ module mc_hub #(parameter N=26)(
     output reg [31:0] din,
     output wire mem_start,
     output wire [2:0] mem_op,
-    output wire [27:0] mem_addr,
+    output wire [PA-1:0] mem_addr,
     output wire [31:0] mem_data,
     output reg [N-1:0] who,
     input wire mem_done,
@@ -39,6 +46,10 @@ module mc_hub #(parameter N=26)(
        UA_STORE=32,UA_NEXT=33,UA_END=34,ARB1=35,ARB2=36,ARB3=37,ATOM_CHECK=38;
     localparam IFETCH=0,DMAP=1,ATOMIC=2,FPMEM=3,UA_LOW=4,UA_HIGH=5;
     reg [5:0] state,cnt;
+`ifdef MC_HP0
+    localparam SYNC_LINE=39;
+    reg [5:0] sync_left;
+`endif
     reg [4:0] h;
     reg [3:0] req;
     reg [N-1:0] mask,sleeping,skip;
@@ -71,7 +82,24 @@ module mc_hub #(parameter N=26)(
         for(j=0;j<N;j=j+1) if(winner[j]) chosen=chosen | j[4:0];
     end
     wire [3:0] selected_kind=kind[4*h+:4];
-    assign debug={11'd0,cnt,h,req,state};
+
+    // The next instruction miss needs only its PC. A data miss uses all
+    // three replies. A refill leaves three command slots free while the probes return.
+    // Read the PC, effective address and physical page of the *possible*
+    // next request. The held request cannot change during a refill. A new
+    // round-robin winner discards the hint; no probe or tag update can
+    // happen for this request before its own grant. T=0 is mem_start.
+    localparam AHEAD = PA>28;
+    reg [3:0] ahead_step;
+    reg [N-1:0] ahead_target;
+    reg [4:0] ahead_h;
+    reg [3:0] ahead_kind;
+    reg [PA-1:0] ahead_addr;
+    reg [31:0] ahead_pc;
+    reg ahead_ready;
+    wire ahead_hit=AHEAD && ahead_ready && |(ahead_target & winner);
+    wire [10:0] tx_dropped;
+    assign debug={tx_dropped,cnt,h,req,state};
     wire [6:0] op=ins[6:0];
     wire [4:0] fn=ins[31:27];
     wire is_lr=fn==2;
@@ -180,15 +208,23 @@ module mc_hub #(parameter N=26)(
     wire priv_done,illegal,pair,boot;
     wire [31:0] ret,nextpc,ret2;
     wire [2:0] priv_fence;
-    mc_priv #(.N(N)) environment(
+    wire [N-1:0] fence_harts;
+    mc_priv #(.N(N),.PA(PA)) environment(
+`ifdef MC_PL_I2C
+        .i2c_in(i2c_in), .i2c_float(i2c_float),
+`endif
+`ifdef MC_HP0
+        .host_event(host_event),
+`endif
         .clk(clk),.reset(reset),.h(h),.peek_h(peek_h),.peek_fp_on(peek_fp_on),.ticks(ticks),.pc(pc),.ins(ins),
         .rs(rs1),.instret(instret),.a0(a0),.a1(a1),.a2(a2),.a6(a6),.a7(a7),
         .start(priv_start),.action(action),.cause(cause),.tval(tval),
         .fp_flags(flags),.fp_write(fp_changed),.irq(irq),.wakeup(wakeup),
         .supervisor(priv),.allow_user(sum),.mxr(mxr),.fp_on(fp_on),.frm(frm),.satp(satp),
         .done(priv_done),.illegal(illegal),.ret(ret),.nextpc(nextpc),.pair(pair),
-        .second(ret2),.fence(priv_fence),.boot(boot),.halt(halt),.online(online),
-        .tx_ready(tx_ready),.tx_valid(tx_valid),.tx_data(tx_data),
+        .second(ret2),.fence(priv_fence),.fence_harts(fence_harts),
+        .boot(boot),.halt(halt),.online(online),
+        .tx_ready(tx_ready),.tx_valid(tx_valid),.tx_data(tx_data),.tx_dropped(tx_dropped),
         .rx_valid(rx_valid),.rx_data(rx_data),.rx_take(rx_take));
 
     reg walk_start;
@@ -196,10 +232,10 @@ module mc_hub #(parameter N=26)(
     reg [2:0] purpose;
     reg [31:0] walk_va;
     wire walk_done,walk_fault,walk_access_fault,writable;
-    wire [27:0] translated;
+    wire [PA-1:0] translated;
     wire walker_req;
     wire [2:0] walker_op;
-    wire [27:0] walker_addr;
+    wire [PA-1:0] walker_addr;
     wire [31:0] walker_data;
     // Advance the shared TLB epoch while the GPR response issues.
     // No request can be selected between FENCE_OUT and RESUME.
@@ -207,14 +243,19 @@ module mc_hub #(parameter N=26)(
     always @(posedge clk) begin
         flush_mask<=0;
         if(!reset && state==FENCE_OUT) begin
-            if(fence==3) flush_mask<='1;
+            if(fence==3) flush_mask<=fence_harts;
             if(fence==2) flush_mask<=who;
         end
 `ifndef SYNTHESIS
         if(!reset && |flush_mask && walk_start) $fatal(1,"TLB flush overlaps translation");
 `endif
     end
-    mc_tlb #(.N(N)) translations(
+    wire fetch_hint=AHEAD && state==REFILL && ahead_step==11 && ahead_kind==FETCH && |ahead_target;
+    wire hinted;
+    wire [PA-1:0] hint_addr;
+    mc_tlb #(.N(N),.PA(PA)) translations(
+        .fetch_hint(fetch_hint),.hint_h(ahead_h),.hint_pc(ahead_pc),
+        .hinted(hinted),.hint_addr(hint_addr),
         .h(h),.flush_mask(flush_mask),
         .clk(clk),.reset(reset),.start(walk_start),.va(walk_va),.satp(satp),
         .supervisor(priv),.sum(sum),.mxr(mxr),.access_type(walk_type),
@@ -223,7 +264,7 @@ module mc_hub #(parameter N=26)(
         .mem_addr(walker_addr),.mem_data(walker_data),.mem_done(mem_done),.mem_result(mem_result));
     reg go;
     reg [2:0] operation;
-    reg [27:0] address;
+    reg [PA-1:0] address;
     reg [31:0] data;
     assign mem_start=go || walker_req;
     assign mem_addr=walker_req ? walker_addr : address;
@@ -232,24 +273,25 @@ module mc_hub #(parameter N=26)(
 
     // LR reserves one word. Exclusive grants invalidate all reservations
     // within that line, even when the write comes from a hardware PTE update.
-    reg [25:0] reservation [0:31];
+    reg [PA-3:0] reservation [0:31];
     reg [31:0] reserved;
-    reg [25:0] selected_reservation;
+    reg [PA-3:0] selected_reservation;
     reg sc_ok;
     always @(posedge clk) begin
         selected_reservation<=reservation[h];
-        sc_ok<=reserved[h] && selected_reservation==translated[27:2];
+        sc_ok<=reserved[h] && selected_reservation==translated[PA-1:2];
     end
     integer r;
     always @(posedge clk) begin
         if(reset) reserved<=0;
         else begin
-            if(mem_start && (mem_op==REFILL_X || mem_op==EXCLUSIVE))
+            if(mem_start && (mem_op==REFILL_X || mem_op==EXCLUSIVE ||
+                             mem_op==CLEAN_INVALIDATE || (PA==30 && mem_op==ZERO_LINE)))
                 for(r=0;r<N;r=r+1)
-                    if(reservation[r][25:4]==mem_addr[27:6]) reserved[r]<=0;
+                    if(reservation[r][PA-3:4]==mem_addr[PA-1:6]) reserved[r]<=0;
             if(state==ATOM_START && is_sc) reserved[h]<=0;
             if(state==ATOM_READ && mem_done && is_lr) begin
-                reservation[h]<=address[27:2]; reserved[h]<=1;
+                reservation[h]<=address[PA-1:2]; reserved[h]<=1;
             end
             if(state==FAULT) reserved[h]<=0;
         end
@@ -268,7 +310,7 @@ module mc_hub #(parameter N=26)(
 
     // Split unaligned accesses only after validating both translations.
     // The high part may be on a non-contiguous physical page.
-    reg [27:0] low_addr,high_addr;
+    reg [PA-1:0] low_addr,high_addr;
     reg [31:0] low_data,high_data;
     reg ua_upper;
     wire ua_write=op==7'h23;
@@ -291,6 +333,27 @@ module mc_hub #(parameter N=26)(
             flush_time<=flush_time+1'b1;
     end
 
+    always @(posedge clk) begin
+        if(reset || pick) ahead_ready<=0;
+        if(reset || state!=REFILL || !AHEAD) ahead_step<=0;
+        else begin
+            if(go) ahead_step<=1;
+            else if(ahead_step<13) ahead_step<=ahead_step+1'b1;
+            case(ahead_step)
+                3: begin ahead_target<=winner & ~who & ~skip; ahead_h<=chosen; end
+                4: ahead_kind<=kind[4*ahead_h+:4];
+                10: ahead_pc<=result;
+                11: ahead_addr[11:0]<=result[11:0];
+                12: begin
+                    ahead_addr[PA-1:12]<=result[PA-1:12];
+                    ahead_ready<=ahead_kind==READ_LINE || ahead_kind==OWN_LINE ||
+                                 ahead_kind==FETCH;
+                end
+                default: ;
+            endcase
+        end
+    end
+
     // Core service bus. GET pipelines the request and operand reads.
     always @* begin
         cmd=IDLE; idx=0; din=0; sel=who;
@@ -299,6 +362,15 @@ module mc_hub #(parameter N=26)(
           BOOT0: begin sel=boot_mask; cmd=WRREG; idx=10; din=boot_hart; end
           BOOT1: begin sel=boot_mask; cmd=WRREG; idx=11; din=boot_arg; end
           BOOT2: begin sel=boot_mask; cmd=RUN; idx=1; din=boot_pc; end
+          REFILL: if(AHEAD) begin
+              sel=ahead_target;
+              case(ahead_step)
+                5: cmd=PC;
+                6: cmd=VA;
+                7: cmd=PAGE_COUNT;
+                default: ;
+              endcase
+          end
           GET: case(cnt)
             0: cmd=PC;
             1: cmd=INS;
@@ -317,24 +389,60 @@ module mc_hub #(parameter N=26)(
               sel=peek_target;
               cmd=step==0 ? INS : PC;
           end
-          MAP_PAGE: if(mapping_ready) begin cmd=MAP; din={15'd0,writable,translated[27:12]}; end
+          MAP_PAGE: if(mapping_ready) begin cmd=MAP; din={{(43-PA){1'b0}},writable,translated[PA-1:12]}; end
           FENCE_OUT: case(fence)
             1: cmd=FLUSH_D;
             2: cmd=FLUSH;
-            3: begin cmd=FLUSH; sel='1; end
-            4: begin cmd=FENCEI; sel='1; end
+            3: begin cmd=FLUSH; sel=fence_harts; end
+            4: begin cmd=FENCEI; sel=fence_harts; end
             5: cmd=FENCEI;
             default: ;
           endcase
           GPR: if(writeback) begin cmd=WRREG; idx[4:0]=rd; din=writeval; end
           GPR2: begin cmd=WRREG; idx=11; din=second; end
-          RESUME: begin cmd=RUN; idx[1:0]={retire,priv}; din=resume_pc; end
+          RESUME: begin cmd=RUN; idx[2:0]={priv && sum,retire,priv}; din=resume_pc; end
           default: ;
         endcase
     end
 `ifndef SYNTHESIS
     reg [N-1:0] launched;
     reg selected_peek;
+    integer ahead_count,ifetch_count;
+    reg check_ifetch,check_early;
+    integer early_fetches;
+    always @(posedge clk) begin
+        check_ifetch<=!reset && AHEAD && state==GET && cnt==16 && ahead_kind==FETCH && !hinted;
+        check_early<=!reset && AHEAD && state==GET && cnt==16 && ahead_kind==FETCH && hinted;
+        if(reset) early_fetches<=0;
+        else if(check_early) begin
+            early_fetches<=early_fetches+1;
+            if(!go || state!=REFILL || operation!=REFILL_I || walk_start || address!=hint_addr ||
+               translations.hint_va!=pc || pc!=ahead_pc || !hinted)
+                $fatal(1,"bad primed executable page");
+        end
+        if(check_ifetch && (!walk_start || state!=WALK || walk_type!=2 ||
+                           walk_va!==ahead_pc || req!=FETCH || pc!==ahead_pc ||
+                           purpose!=IFETCH || go))
+            $fatal(1,"bad read-ahead fetch");
+        if(reset) begin ahead_count<=0; ifetch_count<=0; end
+        else if(AHEAD && state==GET && cnt==16) begin
+            if(who!==ahead_target || h!==ahead_h || ahead_kind!==selected_kind ||
+               (selected_kind!=READ_LINE && selected_kind!=OWN_LINE && selected_kind!=FETCH))
+                $fatal(1,"unexpected read-ahead grant");
+            if(selected_kind==FETCH) ifetch_count<=ifetch_count+1;
+            else ahead_count<=ahead_count+1;
+        end
+    end
+    final if(AHEAD && $test$plusargs("check_ahead")!=0) begin
+        $display("D read-ahead grants %0d",ahead_count);
+        $display("I read-ahead grants %0d",ifetch_count);
+        if(ahead_count==0) $fatal(1,"no speculative D grant");
+    end
+    final if(AHEAD && $test$plusargs("check_fetch")!=0) begin
+        $display("I read-ahead grants %0d",ifetch_count);
+        $display("I translations prefetched %0d",early_fetches);
+        if(ifetch_count==0) $fatal(1,"no speculative I grant");
+    end
     always @(posedge clk) begin
         selected_peek<=!reset && pick && use_peek;
         if(reset) launched<=0;
@@ -393,10 +501,29 @@ module mc_hub #(parameter N=26)(
               ARB1: state<=ARB2;
               ARB2: state<=ARB3;
               ARB3: state<=PICK;
-              PICK: ;
+              // Idle selection cycles have no operand reads or visible
+              // effects. Reset the request index independently of grant
+              // eligibility and the floating-point handoff.
+              PICK: cnt<=ahead_hit ? 6'd16 : 6'd0;
               GET: begin
                   cnt<=cnt+1;
                   case(cnt)
+                    16: if(AHEAD) begin
+                        // Only the granted hart may use a primed X translation.
+                        // A miss, flush or privilege mismatch takes the normal
+                        // translation path with its usual fault handling.
+                        pc<=ahead_pc; resume_pc<=ahead_pc; ins<=0;
+                        req<=ahead_kind;
+                        if(ahead_kind==FETCH && hinted) begin
+                            address<=hint_addr; operation<=REFILL_I;
+                            go<=1; state<=REFILL;
+                        end else if(ahead_kind==FETCH) translate(ahead_pc,2,IFETCH);
+                        else begin
+                            address<=ahead_addr;
+                            operation<=ahead_kind==OWN_LINE ? REFILL_X : REFILL_D;
+                            go<=1; state<=REFILL;
+                        end
+                    end
                     // The hart and its stopped request have already been
                     // stable across the two registered response stages.
                     4: req<=selected_kind;
@@ -422,7 +549,7 @@ module mc_hub #(parameter N=26)(
                         f2<=fq;
                         instret<=ins[27] ? instret_hi[55:24] : {instret_hi[23:0],result[7:0]};
                         if(req==READ_LINE || req==OWN_LINE) begin
-                            address<={result[27:12],va[11:0]}; operation<=req==OWN_LINE ? REFILL_X : REFILL_D;
+                            address<={result[PA-1:12],va[11:0]}; operation<=req==OWN_LINE ? REFILL_X : REFILL_D;
                             go<=1; state<=REFILL;
                         end
                     end
@@ -514,7 +641,7 @@ module mc_hub #(parameter N=26)(
                     ATOMIC: state<=ATOM_CHECK;
                     FPMEM: state<=FP_MEM;
                     UA_LOW: begin
-                        low_addr<={translated[27:2],2'b0}; ua_upper<=0;
+                        low_addr<={translated[PA-1:2],2'b0}; ua_upper<=0;
                         if(ua_split) translate({va[31:2],2'b0}+4,{1'b0,ua_write},UA_HIGH);
                         else state<=UA_BEGIN;
                     end
@@ -540,7 +667,22 @@ module mc_hub #(parameter N=26)(
                              (action==SBI || (action==CSR && rd!=0)) ? GPR : RESUME;
                   end
               end
+`ifdef MC_HP0
+              FENCE_OUT: if(fence==6 || fence==7) begin
+                  address<=a0[PA-1:0]; sync_left<=fence[0] ? 6'd63 : a1[5:0];
+                  operation<=fence[0] ? ZERO_LINE : CLEAN_INVALIDATE;
+                  go<=1; state<=SYNC_LINE;
+              end else state<=GPR;
+              SYNC_LINE: if(mem_done) begin
+                  if(sync_left==0) state<=GPR;
+                  else begin
+                      address[11:6]<=address[11:6]+1'b1;
+                      sync_left<=sync_left-1'b1; go<=1;
+                  end
+              end
+`else
               FENCE_OUT: state<=GPR;
+`endif
               GPR: state<=write_pair ? GPR2 : RESUME;
               GPR2: state<=RESUME;
               RESUME: begin
@@ -594,7 +736,7 @@ module mc_hub #(parameter N=26)(
                   end
               end
               FP_MEM: begin
-                  address<={translated[27:3],translated[2] | upper,2'b0};
+                  address<={translated[PA-1:3],translated[2] | upper,2'b0};
                   operation<=is_fpstore ? EXCLUSIVE : LOAD; go<=1; state<=FP_READ;
               end
               FP_READ: if(mem_done) begin
@@ -642,16 +784,19 @@ module mc_hub #(parameter N=26)(
               end
               default: state<=INIT;
             endcase
-            if(pick) begin
-                  who<=winner; h<=chosen; mask<=~(winner | (winner-1'b1));
-                  sleeping<=sleeping & ~winner;
-                  cnt<=0;
-                  state<=use_peek ? FP_EXEC : GET;
+            // The old owner has consumed the response at the RESUME
+            // edge. Do not fan arbitration out to every clear enable.
+            if(state==PICK || state==RESUME) begin
                   if(peek_ready) begin
                       pc<=peek_pc; ins<=peek_ins; rd<=peek_ins[11:7]; req<=ASSIST;
                   end
                   retire<=use_peek; writeback<=0; write_pair<=0; fence<=0;
                   flags<=0; fp_changed<=0;
+            end
+            if(pick) begin
+                  who<=winner; h<=chosen; mask<=~(winner | (winner-1'b1));
+                  sleeping<=sleeping & ~winner;
+                  state<=use_peek ? FP_EXEC : GET;
             end
         end
     end

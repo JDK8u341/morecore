@@ -6,6 +6,8 @@ from time import sleep
 from pynq import Bitstream
 
 path = Path(sys.argv[1]).resolve(strict=True)
+if Path("/sys/module/mcps").exists() or Path("/run/morecore-platform").exists():
+    raise RuntimeError("Stop the MoreCore platform before replacing the overlay")
 print("Downloading", path.name, hashlib.sha256(path.read_bytes()).hexdigest(), flush=True)
 Bitstream(str(path)).download()
 sleep(0.25)

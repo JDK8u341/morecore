@@ -26,6 +26,20 @@ module bridge_tb;
     integer data_first=0,together=0,dirty_lines=0,lane,n;
     reg [1:0] seq=0;
     reg [21:0] last_line;
+`ifdef MC_HP0
+    `include "hp0_model.svh"
+`ifdef MC_FABRIC_IRQ
+    wire fabric_irq;
+    integer causes=0;
+    // Count the actual write responses, independently of the bridge's
+    // decoded PL address. No interrupt on read, page walk or data write.
+    always @(posedge clk) begin
+        if(hp_bready && hp_bvalid && (aw==BASE+128 || aw==BASE+256 ||
+            aw==BASE+384 || aw==BASE+960 || aw==BASE+1088)) causes<=causes+1;
+        if(fabric_irq && !causes) $fatal(1,"fabric IRQ before write response");
+    end
+`endif
+`endif
     mc_bridge #(.N(2)) dut(.*);
     wire wfire=app_wdf_wren && app_wdf_rdy;
     wire [127:0] write_beat=data_waiting ? held_data : app_wdf_data;
@@ -99,9 +113,42 @@ module bridge_tb;
     integer fd,length,j;
     reg [31:0] word,expect_word;
     reg [79:0] message=0;
+    task automatic check_console;
+        integer i;
+        reg [31:0] v;
+        begin
+            // Reading DEBUG never drains the FIFO. Only the second hart
+            // can make the count reach 513. A blocked first hart times out.
+            v=0;
+            while(v[31:21]!==11'd513) get(56,v);
+            get(12,v); if(v!==3) $fatal(1,"hart 1 did not start with FIFO full");
+            for(i=0;i<4096;i=i+1) begin
+                get(16,v);
+                if(v!=={23'b0,1'b1,i[7:0]}) $fatal(1,"FIFO order at %d: %x",i,v);
+            end
+            get(16,v); if(v[8]!==0) $fatal(1,"unexpected extra byte");
+            put(16,32'h5a);
+            v=0;
+            while(v[3]!==1) get(4,v);
+            get(16,v); if(v!==32'h35a) $fatal(1,"hart 1 echo or gap flag failed");
+            get(16,v); if(v!==32'h10a) $fatal(1,"gap flag must clear after one byte");
+            get(16,v); if(v[8]!==0) $fatal(1,"duplicate echo");
+            get(56,v); if(v[31:21]!==11'd513) $fatal(1,"incorrect drop count");
+            put(4,8); idle(); repeat(80) @(negedge clk);
+            get(56,v); if(v[31:21]!==0) $fatal(1,"stale overflow after reset");
+            $display("CONSOLE PASS 4096 ordered bytes, 513 dropped, hart 1 boot and echo, gap flag, reset");
+            $finish;
+        end
+    endtask
     initial begin
+        if($test$plusargs("console")) fd=$fopen("console.bin","rb");
+        else
+`ifdef MC_HP0
+        fd=$fopen("hp0.bin","rb");
+`else
         fd=$fopen("images/bridge.bin","rb");
-        if(!fd) $fatal(1,"missing bridge.bin");
+`endif
+        if(!fd) $fatal(1,"missing bridge test program");
         for(j=0;j<4096;j=j+1) image[j]=(j*173)^(j>>4);
         length=$fread(image,fd);
         $fclose(fd);
@@ -121,17 +168,72 @@ module bridge_tb;
         end
         if(!data_first || !together) $fatal(1,"insufficient MIG coverage");
         $display("GP0 readback passed. Data-first %d simultaneous %d",data_first,together);
+`ifdef MC_HP0
+        get(64,word); if(word!==32'h4d434832) $fatal(1,"missing window ABI");
+        put(68,32'h3ff01000); put(72,1);
+        get(72,word); if(word!==0) $fatal(1,"accepted PS DDR overflow");
+        put(68,BASE+1); put(72,1);
+        get(72,word); if(word!==0) $fatal(1,"accepted unaligned mapping");
+        put(68,BASE); put(72,65);
+        get(72,word); if(word!==0) $fatal(1,"accepted oversized mapping");
+        put(72,1);
+        put(80,32'h3ff81000); put(84,1);
+        get(84,word); if(word!==0) $fatal(1,"accepted table overflow");
+        put(80,PT+1); put(84,1);
+        get(84,word); if(word!==0) $fatal(1,"accepted misaligned table");
+        put(80,32'h3ff80000); put(84,512);
+        get(84,word); if(word!==512) $fatal(1,"missing last valid table");
+        put(80,PT); put(84,513);
+        get(84,word); if(word!==0) $fatal(1,"oversized normal memory");
+        put(84,512);
+`ifdef MC_FABRIC_IRQ
+        get(92,word); if(word!==7) $fatal(1,"no fabric IRQ/512M capability");
+        get(96,word); if(word!==0) $fatal(1,"unmasked fabric IRQ after reset");
+        put(96,1);
+        get(96,word); if(word!==1) $fatal(1,"cannot arm fabric IRQ");
+`endif
+`endif
         put(4,4);
+`ifdef MC_HP0
+        put(68,0); put(72,0);
+        get(68,word); if(word!==BASE) $fatal(1,"live remap");
+        get(72,word); if(word!==1) $fatal(1,"live resize");
+        put(80,0); put(84,0);
+        get(80,word); if(word!==PT) $fatal(1,"live PT remap");
+        get(84,word); if(word!==512) $fatal(1,"live RAM resize");
+`endif
+        if($test$plusargs("console")) check_console();
         forever begin
             get(16,word);
             if(word[8]) begin
                 $write("%c",word[7:0]); message={message[71:0],word[7:0]};
+`ifdef MC_HP0
+                if(word[7:0]=="#") begin
+`ifdef MC_FABRIC_IRQ
+                    get(96,word);
+                    if(word!==3 || fabric_irq!==1 || causes!=5) $fatal(1,"fabric IRQ not sticky");
+                    put(96,1);
+                    get(96,word);
+                    if(word!==1 || fabric_irq!==0) $fatal(1,"IRQ acknowledge failed");
+                    causes=0;
+                    $display("Fabric IRQ PASS: 5 completions, masked reset, level and ACK");
+`endif
+                    ps_handoff();
+                end
+`endif
             end
             get(4,word);
             if(word[3] && !word[5]) begin
+`ifdef MC_HP0
+                if(message!==" HP0 PASS\n" || bursts!=130 || walks<260 || extended_writes<500)
+                    $fatal(1,"bad HP0 result %x %d %d %d",message,bursts,walks,extended_writes);
+                $display("Normal RAM walks %d, reads %d writes %d",walks,extended_reads,extended_writes);
+                $display("HP0 reads %0d writes %0d W before AW %0d",bursts,stores,early_w);
+`else
                 if(message!==" SMP PASS\n") $fatal(1,"unexpected console %x",message);
                 if(dirty_lines<8) $fatal(1,"insufficient L2 writebacks");
                 $display("L2 dirty writebacks verified %d",dirty_lines);
+`endif
                 get(12,word); if(word!==3) $fatal(1,"online mask %x",word);
                 put(4,8); idle(); repeat(32) @(negedge clk);
                 app_rd_data_end=0; put(4,2);

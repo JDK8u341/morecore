@@ -1,0 +1,110 @@
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -3051,6 +3051,61 @@
+ }
+ 
+ /*
++ * On MoreCore, kernelcore=252M puts PL DDR in ZONE_NORMAL and the
++ * ordinary PS extension in ZONE_MOVABLE. Let the normal Linux allocator
++ * place page cache and streaming mappings in MOVABLE first. For anonymous
++ * faults, first try a movable page in the local zone without reclaim.
++ * Never starve the kernel, reclaim for locality or constrain the retry.
++ */
++extern bool mc_try_zero_page(struct page *page);
++
++/* mc_walker checks coherent PTEs and mc_tlb caches successful walks
++ * only. Limit this exception to installing previously absent mappings.
++ * Keep the usual fences for protection changes, COW replacement, races,
++ * reuse of present entries, and all other update_mmu_cache_range sites. */
++extern bool mc_first_pte_visible;
++
++static inline void mc_new_pte_range(struct vm_fault *vmf, unsigned long addr,
++				    unsigned int nr)
++{
++	if (!mc_first_pte_visible)
++		update_mmu_cache_range(vmf, vmf->vma, addr, vmf->pte, nr);
++	else
++		barrier();
++}
++
++static bool mc_local_first __ro_after_init;
++
++static int __init mc_enable_local_first(char *arg)
++{
++	mc_local_first = true;
++	return 1;
++}
++__setup("mc_local_first", mc_enable_local_first);
++
++static struct folio *mc_anon_folio(struct vm_fault *vmf, bool zero)
++{
++	struct vm_area_struct *vma = vmf->vma;
++	struct folio *folio = NULL;
++	pg_data_t *pgdat = NODE_DATA(0);
++	struct zone *local = &pgdat->node_zones[ZONE_NORMAL];
++
++	if (mc_local_first && populated_zone(&pgdat->node_zones[ZONE_MOVABLE]) &&
++	    !(vma->vm_flags & VM_SEQ_READ) &&
++	    zone_page_state(local, NR_FREE_PAGES) > (24UL << (20 - PAGE_SHIFT))) {
++		gfp_t flags = (GFP_HIGHUSER_MOVABLE &
++			       ~(__GFP_HIGHMEM | __GFP_RECLAIM)) | __GFP_NOWARN;
++		folio = vma_alloc_folio(flags, 0, vma, vmf->address, false);
++	}
++	if (!folio)
++		folio = vma_alloc_folio(GFP_HIGHUSER_MOVABLE, 0, vma,
++					vmf->address, false);
++	if (zero && folio && !mc_try_zero_page(&folio->page))
++		clear_user_highpage(&folio->page, vmf->address);
++	return folio;
++}
++
++/*
+  * Handle the case of a page which we actually need to copy to a new page,
+  * either due to COW or unsharing.
+  *
+@@ -3087,12 +3142,11 @@
+ 		goto oom;
+ 
+ 	if (is_zero_pfn(pte_pfn(vmf->orig_pte))) {
+-		new_folio = vma_alloc_zeroed_movable_folio(vma, vmf->address);
++		new_folio = mc_anon_folio(vmf, true);
+ 		if (!new_folio)
+ 			goto oom;
+ 	} else {
+-		new_folio = vma_alloc_folio(GFP_HIGHUSER_MOVABLE, 0, vma,
+-				vmf->address, false);
++		new_folio = mc_anon_folio(vmf, false);
+ 		if (!new_folio)
+ 			goto oom;
+ 
+@@ -4147,7 +4201,7 @@
+ 	/* Allocate our own private page. */
+ 	if (unlikely(anon_vma_prepare(vma)))
+ 		goto oom;
+-	folio = vma_alloc_zeroed_movable_folio(vma, vmf->address);
++	folio = mc_anon_folio(vmf, true);
+ 	if (!folio)
+ 		goto oom;
+ 
+@@ -4195,8 +4249,8 @@
+ 		entry = pte_mkuffd_wp(entry);
+ 	set_pte_at(vma->vm_mm, vmf->address, vmf->pte, entry);
+ 
+-	/* No need to invalidate - it was non-present before */
+-	update_mmu_cache_range(vmf, vma, vmf->address, vmf->pte, 1);
++	/* A new anonymous mapping, including the read-only zero page. */
++	mc_new_pte_range(vmf, vmf->address, 1);
+ unlock:
+ 	if (vmf->pte)
+ 		pte_unmap_unlock(vmf->pte, vmf->ptl);
+@@ -4406,8 +4460,8 @@
+ 	}
+ 	set_ptes(vma->vm_mm, addr, vmf->pte, entry, nr);
+ 
+-	/* no need to invalidate: a not-present page won't be cached */
+-	update_mmu_cache_range(vmf, vma, addr, vmf->pte, nr);
++	/* File fault or fault-around on an empty range under the PTE lock. */
++	mc_new_pte_range(vmf, addr, nr);
+ }
+ 
+ static bool vmf_pte_changed(struct vm_fault *vmf)

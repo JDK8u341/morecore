@@ -3,7 +3,7 @@
 // I$: virtually tagged, includes privilege, flushed on address space changes.
 // D$: two-way virtually indexed, physically tagged, write back. Only an
 // exclusive grant permits writes. The hub is the sole writer of tags.
-module mc_core(
+module mc_core #(parameter PA=28)(
     input wire clk, reset,
     input wire irq,
     input wire [4:0] cmd,
@@ -18,14 +18,25 @@ module mc_core(
     output reg [31:0] dout,
     output reg dirty
 );
+    localparam PN=PA-12; // physical page number bits above the 4 KiB offset
     `include "link.svh"
     localparam [6:0] OP=7'h33, IMM=7'h13, LD=7'h03, ST=7'h23,
         LUI=7'h37, AUIPC=7'h17, BR=7'h63, JAL=7'h6f, JALR=7'h67,
-        FENCE=7'h0f, FPST=7'h27, ATOM=7'h2f;
+        FENCE=7'h0f, FPST=7'h27, ATOM=7'h2f, CUSTOM0=7'h0b;
+    // Standard RV32IMAFD keeps the general multiplier and all 26 harts.
+    // The optional packed extension uses additional DSP input muxes.
+`ifdef MC_STANDARD
+    localparam DOT16=1'b0, SPLIT_TAGS=1'b0;
+`elsif MC_HP0
+    localparam DOT16=1'b1, SPLIT_TAGS=PA>28;
+`else
+    localparam DOT16=1'b0, SPLIT_TAGS=PA>28;
+`endif
 
-    reg active, priv;
+    reg active, priv, sum_enabled;
     reg [31:0] fpc,qpc,dpc,xpc,mpc,tpc;
-    reg [31:0] qi,di,xi,mi,ti;
+    wire [31:0] qi;
+    reg [31:0] di,xi,mi,ti;
     reg qv,dv,xv,mv,tv,wv,qhit,dhit,xmiss,mmiss,tmiss,mslow,tslow;
     reg [4:0] xd,md,td,wd;
     reg [31:0] ximm,ta,ms,ts,tr,wr;
@@ -46,18 +57,21 @@ module mc_core(
     reg [31:0] req_pc,req_ins,req_va;
     reg [31:0] req_rhs;
     assign div_operands={req_ins[13:12],req_rhs,req_va};
-    reg [15:0] req_page;
+    reg [PN-1:0] req_page;
     wire issue_stop;
     wire [4:0] rs1=di[19:15],rs2=di[24:20];
     wire [6:0] op=di[6:0];
     wire [2:0] fun=di[14:12];
-    wire mul=op==OP && di[31:25]==7'h01 && !di[14];
+    // Xmorecore: dot16 rd,rs1,rs2. All other CUSTOM-0 encodings trap.
+    wire dot=DOT16 && op==CUSTOM0 && di[31:25]==0 && fun==0;
+    reg xdot;
+    wire mul=(op==OP && di[31:25]==7'h01 && !di[14]) || dot;
     wire shift=(op==OP || op==IMM) && !(op==OP && di[31:25]==1) && fun[1:0]==1;
     reg xshift,mhi;
     wire divide=op==OP && di[31:25]==7'h01 && di[14];
     reg xdiv,mdiv,tdiv;
     reg [2:0] xlogic;
-    wire writes=op==OP || op==IMM || op==LD || op==LUI || op==AUIPC || op==JAL || op==JALR;
+    wire writes=op==OP || dot || op==IMM || op==LD || op==LUI || op==AUIPC || op==JAL || op==JALR;
     wire [4:0] dest=writes ? di[11:7] : 5'b0;
     reg uses_a,uses_b,uses_mem;
     reg xdelay,mdelay;
@@ -86,27 +100,53 @@ module mc_core(
     wire run=cmd==RUN;
     wire flush=cmd==FLUSH;
     wire ic_flush=flush || (cmd==FENCEI);
-    wire ival;
-    mc_valid64 ic_valid(.clk(clk),.clear(reset || ic_flush),
-        .set(cmd==ITAG),.write_index(req_pc[11:6]),
-        .read_index(fpc[11:6]),.hit0(ival),.hit1());
-    (* ram_style="distributed" *) reg [20:0] itag [0:63];
+    wire iv0,iv1;
+    (* ram_style="distributed" *) reg victim [0:31];
+    integer iv;
+    initial for(iv=0;iv<32;iv=iv+1) victim[iv]=1'b0;
+    wire put1=victim[req_pc[10:6]];
+    mc_valid64 #(.DUAL(1)) ic_valid(.clk(clk),.clear(reset || ic_flush),
+        .set(cmd==ITAG),.write_index({req_pc[10:6],put1}),
+        .read_index({fpc[10:6],1'b0}),.hit0(iv0),.hit1(iv1));
+    (* ram_style="distributed" *) reg [21:0] itag0 [0:31],itag1 [0:31];
+    wire ih0=iv0 && itag0[fpc[10:6]]=={priv,fpc[31:11]};
+    wire ih1=iv1 && itag1[fpc[10:6]]=={priv,fpc[31:11]};
     // Decode operand classes on line fill. The four parity positions
     // hold call/return hints and the two non-register B selectors.
-    (* ram_style="block" *) reg [35:0] ic [0:1023];
-    reg call_q,pop_q,imm_q,link_q,immediate_d,link_b,pc_d;
+    (* ram_style="block" *) reg [35:0] ic0 [0:511],ic1 [0:511];
+    reg [35:0] ir0,ir1;
+    reg qway;
+    wire call_q,pop_q,imm_q,link_q;
+    assign {imm_q,link_q,call_q,pop_q,qi}=qway ? ir1 : ir0;
+    reg immediate_d,link_b,pc_d;
     wire link_in=din[6:0]==JAL || din[6:0]==JALR;
     wire imm_in=link_in || din[6:0]==IMM || din[6:0]==AUIPC || din[6:0]==LUI;
     wire push_in=din[11:7]==1 && link_in;
     wire pop_in=din==32'h00008067;
+    wire [35:0] fill_ins={imm_in,link_in,push_in,pop_in,din};
+    always @(posedge clk) begin
+        if(cmd==ITAG || (qv && qhit && !stall))
+            victim[cmd==ITAG ? req_pc[10:6] : qpc[10:6]]<=!(cmd==ITAG ? put1 : qway);
+`ifndef SYNTHESIS
+        if(!reset && active && !stall && ih0 && ih1) $fatal(1,"duplicate I hit");
+        if(!reset && (cmd==IWORD || cmd==ITAG) && (active || qv))
+            $fatal(1,"running hart received I fill");
+`endif
+    end
     always @(posedge clk) begin
         // Sv32 translation preserves the 4 KiB page offset. Reuse the
         // local PC for the set to avoid broadcasting a high-fanout decoder.
-        if(cmd==IWORD) ic[{req_pc[11:6],idx[3:0]}]<={imm_in,link_in,push_in,pop_in,din};
-        if(active && !stall) {imm_q,link_q,call_q,pop_q,qi}<=ic[fpc[11:2]];
-        if(cmd==ITAG) itag[req_pc[11:6]]<={priv,req_pc[31:12]};
+        if(cmd==IWORD && !put1) ic0[{req_pc[10:6],idx[3:0]}]<=fill_ins;
+        if(cmd==IWORD && put1) ic1[{req_pc[10:6],idx[3:0]}]<=fill_ins;
+        if(active && !stall) begin
+            ir0<=ic0[fpc[10:2]];
+            ir1<=ic1[fpc[10:2]];
+        end
+        if(cmd==ITAG && !put1) itag0[req_pc[10:6]]<={priv,req_pc[31:11]};
+        if(cmd==ITAG && put1) itag1[req_pc[10:6]]<={priv,req_pc[31:11]};
         if(!stall) begin
-            qhit<=ival && itag[fpc[11:6]]=={priv,fpc[31:12]};
+            qway<=ih1;
+            qhit<=ih0 || ih1;
             qpc<=fpc;
             di<=qi; dpc<=qpc; dhit<=qhit;
             immediate_d<=imm_q; link_b<=link_q; pc_d<=qi[6:0]==AUIPC;
@@ -118,7 +158,7 @@ module mc_core(
             // must not create load-use stalls on unrelated instructions.
             uses_a<=qi[6:0]!=LUI && qi[6:0]!=AUIPC && qi[6:0]!=JAL;
             uses_mem<=qi[6:0]==LD;
-            uses_b<=qi[6:0]==OP || qi[6:0]==ST || qi[6:0]==BR;
+            uses_b<=qi[6:0]==OP || (DOT16 && qi[6:0]==CUSTOM0) || qi[6:0]==ST || qi[6:0]==BR;
         end
         // Discard speculative instructions at a remote fence. Instructions
         // at commit on this edge precede the fence, younger ones refetch.
@@ -212,6 +252,7 @@ module mc_core(
           BR: fast=fun[2:1]!=2'b01;
           ST: fast=fun<=2;
           LD: fast=fun<=2 || fun==4 || fun==5;
+          CUSTOM0: fast=dot;
           OP: fast=di[31:25]==0 || mul ||
                    (di[31:25]==7'h20 && (fun==0 || fun==5));
           IMM: fast=(fun!=1 && fun!=5) || di[31:25]==0 || (fun==5 && di[31:25]==7'h20);
@@ -220,7 +261,7 @@ module mc_core(
     end
     always @(posedge clk) begin
         xi<=di; xpc<=dpc; xd<=active ? dest : (div_ack ? req_ins[11:7] : idx[4:0]); ximm<=imm;
-        xload<=op==LD; xstore<=op==ST; xmul<=mul || shift; xshift<=shift;
+        xload<=op==LD; xstore<=op==ST; xmul<=mul || shift; xshift<=shift; xdot<=dot;
         xslt<=(op==OP || op==IMM) && fun[2:1]==1;
         xjump<=op==JAL || op==JALR; xbranch<=op==BR;
         xusepc<=op==JAL || op==BR;
@@ -407,7 +448,7 @@ module mc_core(
     wire signed [32:0] factor_a={a[31] && (xshift ? xi[14] && xi[30] : !xi[13] || !xi[12]),a};
     wire signed [32:0] factor_b=xshift ? {1'b0,scale} : {xi[13] ? 1'b0 : b[31],b};
     wire [63:0] prod;
-    mc_mul multiplier(.clk(clk),.enable(xv && xmul),.a(factor_a),.b(factor_b),.prod(prod));
+    mc_mul #(.DOT16(DOT16 ? 1 : 0)) multiplier(.clk(clk),.enable(xv && xmul),.a(factor_a),.b(factor_b),.prod(prod),.dot(xdot));
     reg tbadpc;
     always @(posedge clk) begin
         mhi<=xshift ? xi[14] && |b[4:0] : |xi[13:12];
@@ -426,20 +467,23 @@ module mc_core(
         tbadpc<=!mmiss && mtaken && ma[1];
     end
 
+    // RUN updates the effective supervisor SUM permission atomically
+    // with privilege. A cached user copy cannot authorize a subsequent
+    // supervisor access after SUM is cleared. MXR changes still flush.
     // Two-way DTLB. Stack and data pages separated by multiples of 128 KiB
     // must coexist without a trip to the shared walker on every reference.
-    (* ram_style="distributed" *) reg [32:0] tlb0 [0:31],tlb1 [0:31];
+    (* ram_style="distributed" *) reg [PN+17:0] tlb0 [0:31],tlb1 [0:31];
     (* ram_style="distributed" *) reg tnext [0:31];
     wire [4:0] tsno=ma[16:12],rsno=req_va[16:12];
-    wire [32:0] te0=tlb0[tsno],te1=tlb1[tsno];
+    wire [PN+17:0] te0=tlb0[tsno],te1=tlb1[tsno];
     wire tv0,tv1;
-    wire tm0=tv0 && te0[32:17]=={priv,ma[31:17]};
-    wire tm1=tv1 && te1[32:17]=={priv,ma[31:17]};
+    wire tm0=tv0 && te0[PN+17:PN+1]=={sum_enabled,priv,ma[31:17]};
+    wire tm1=tv1 && te1[PN+17:PN+1]=={sum_enabled,priv,ma[31:17]};
     // PAGE_COUNT is read after T. Carry both possible physical pages
     // into T alongside the hit bit to keep the M lookup off this mux.
-    reg [15:0] pp0,pp1;
+    reg [PN-1:0] pp0,pp1;
     reg use_page1;
-    wire [15:0] page=use_page1 ? pp1 : pp0;
+    wire [PN-1:0] page=use_page1 ? pp1 : pp0;
     reg mapped,map_way,req_way;
     wire install=cmd==MAP;
     mc_valid64 #(.DUAL(1)) tlb_valid(.clk(clk),
@@ -447,23 +491,23 @@ module mc_core(
         .set(install),.write_index({rsno,req_way}),.read_index({tsno,1'b0}),
         .hit0(tv0),.hit1(tv1));
     always @(posedge clk) begin
-        if(install && !req_way) tlb0[rsno]<={priv,req_va[31:17],din[16:0]};
-        if(install &&  req_way) tlb1[rsno]<={priv,req_va[31:17],din[16:0]};
+        if(install && !req_way) tlb0[rsno]<={sum_enabled,priv,req_va[31:17],din[PN:0]};
+        if(install &&  req_way) tlb1[rsno]<={sum_enabled,priv,req_va[31:17],din[PN:0]};
         if(install) tnext[rsno]<=!req_way;
         // A PTE dirty-bit upgrade must replace the old mapping in place.
         map_way<=tm1 || (!tm0 && tv0 && (!tv1 || tnext[tsno]));
-        mapped<=(tm0 && (!mstore || te0[16])) || (tm1 && (!mstore || te1[16]));
-        pp0<=te0[15:0]; pp1<=te1[15:0]; use_page1<=tm1;
+        mapped<=(tm0 && (!mstore || te0[PN])) || (tm1 && (!mstore || te1[PN]));
+        pp0<=te0[PN-1:0]; pp1<=te1[PN-1:0]; use_page1<=tm1;
         if(tv) begin
             req_pc<=tpc; req_ins<=ti; req_va<=ta; req_page<=page; req_way<=map_way;
             req_rhs<=ts;
         end
     end
-    (* ram_style="distributed" *) reg [17:0] dtag0 [0:63],dtag1 [0:63];
+    (* ram_style="distributed" *) reg [PN+1:0] dtag0 [0:63],dtag1 [0:63];
     (* ram_style="distributed" *) reg next_way [0:63];
     wire [5:0] set_no=idx[9:4];
     wire probed=cmd==PROBE_X || cmd==PROBE_S;
-    reg [17:0] victim0,victim1;
+    reg [PN+1:0] victim0,victim1;
     reg match0,match1;
     reg [5:0] probe_set;
     reg probe_valid,probe_evict,probe_x,probe_way;
@@ -474,24 +518,24 @@ module mc_core(
     // Compare the asynchronous service reads before registering
     // the replacement decision. The next cycle only selects a way and
     // drives the LUTRAM write strobes.
-    wire [17:0] tag0=dtag0[tag_idx],tag1=dtag1[tag_idx];
+    wire [PN+1:0] tag0=dtag0[tag_idx],tag1=dtag1[tag_idx];
     always @(posedge clk) begin
         victim0<=tag0; victim1<=tag1;
-        match0<=tag0[17] && tag0[15:0]==din[15:0];
-        match1<=tag1[17] && tag1[15:0]==din[15:0];
+        match0<=tag0[PN+1] && tag0[PN-1:0]==din[PN-1:0];
+        match1<=tag1[PN+1] && tag1[PN-1:0]==din[PN-1:0];
         probe_way<=next_way[set_no]; probe_set<=set_no;
         probe_valid<=!reset && (probed || cmd==EVICT);
         probe_evict<=cmd==EVICT; probe_x<=cmd==PROBE_X;
     end
     // EVICT precedes every refill, including upgrades. Reuse an existing
-    // tag before choosing an empty way or a round-robin victim.
-    wire choose1=match1 || (!match0 && victim0[17] && (!victim1[17] || probe_way));
-    wire invalid0=probe_valid && (probe_evict ? !choose1 : match0 && (probe_x || victim0[16]));
-    wire invalid1=probe_valid && (probe_evict ?  choose1 : match1 && (probe_x || victim1[16]));
+    // tag before choosing an empty way or the replacement hint.
+    wire choose1=match1 || (!match0 && victim0[PN+1] && (!victim1[PN+1] || probe_way));
+    wire invalid0=probe_valid && (probe_evict ? !choose1 : match0 && (probe_x || victim0[PN]));
+    wire invalid1=probe_valid && (probe_evict ?  choose1 : match1 && (probe_x || victim1[PN]));
     reg fill_way,drain_way,local_match;
-    reg [15:0] oldpage;
+    reg [PN-1:0] oldpage;
     (* keep="yes" *) wire return_page;
-    assign return_page=(invalid0 && victim0[17:16]==3) || (invalid1 && victim1[17:16]==3);
+    assign return_page=(invalid0 && victim0[PN+1:PN]==3) || (invalid1 && victim1[PN+1:PN]==3);
     always @(posedge clk) begin
         if(probe_valid && probe_evict) fill_way<=choose1;
         if(probe_valid) begin
@@ -499,30 +543,68 @@ module mc_core(
             local_match<=probe_evict && (match0 || match1);
             // The response tree ORs the replies of all probed harts.
             // Silence clean pages before the final service mux.
-            oldpage<=return_page ? (invalid1 ? victim1[15:0] : victim0[15:0]) : 16'd0;
+            oldpage<=return_page ? (invalid1 ? victim1[PN-1:0] : victim0[PN-1:0]) : '0;
             drain_way<=invalid1;
         end
-        if(cmd==DTAG) next_way[set_no]<=!fill_way;
         // Lower bits of an invalid tag are ignored. Use the same data
         // input for fill, reset and invalidate and vary only validity.
         if((cmd==DTAG && !fill_way) || invalid0 || cmd==SCRUB)
-            dtag0[tag_idx]<={cmd==DTAG,din[16:0]};
+            dtag0[tag_idx]<={cmd==DTAG,din[PN:0]};
         if((cmd==DTAG && fill_way) || invalid1 || cmd==SCRUB)
-            dtag1[tag_idx]<={cmd==DTAG,din[16:0]};
+            dtag1[tag_idx]<={cmd==DTAG,din[PN:0]};
     end
-    wire [17:0] line0=dtag0[ma[11:6]],line1=dtag1[ma[11:6]];
-    reg hit0,hit1,conflict;
+    wire [PN+1:0] line0=dtag0[ma[11:6]],line1=dtag1[ma[11:6]];
+    reg conflict;
+    wire hit0,hit1;
+    if(SPLIT_TAGS) begin : wide_tags
+        // With extended physical addresses, resolving the virtual and
+        // physical matches in one stage limits Fmax. Compare each physical
+        // tag with both candidates in M, then use the registered DTLB
+        // choice in T. 'mapped' gates every use, including replacement.
+        reg h00,h01,h10,h11;
+        wire allow0=line0[PN+1] && (!mstore || line0[PN]);
+        wire allow1=line1[PN+1] && (!mstore || line1[PN]);
+        always @(posedge clk) begin
+            h00<=allow0 && line0[PN-1:0]==te0[PN-1:0];
+            h01<=allow0 && line0[PN-1:0]==te1[PN-1:0];
+            h10<=allow1 && line1[PN-1:0]==te0[PN-1:0];
+            h11<=allow1 && line1[PN-1:0]==te1[PN-1:0];
+        end
+        assign hit0=use_page1 ? h01 : h00;
+        assign hit1=use_page1 ? h11 : h10;
+    end else begin : local_tags
+        reg h0,h1;
+        always @(posedge clk) begin
+            h0<=line0[PN+1] && (!mstore || line0[PN]) &&
+                ((tm0 && line0[PN-1:0]==te0[PN-1:0]) || (tm1 && line0[PN-1:0]==te1[PN-1:0]));
+            h1<=line1[PN+1] && (!mstore || line1[PN]) &&
+                ((tm0 && line1[PN-1:0]==te0[PN-1:0]) || (tm1 && line1[PN-1:0]==te1[PN-1:0]));
+        end
+        assign hit0=h0;
+        assign hit1=h1;
+    end
     always @(posedge clk) begin
-        hit0<=line0[17] && (!mstore || line0[16]) &&
-              ((tm0 && line0[15:0]==te0[15:0]) || (tm1 && line0[15:0]==te1[15:0]));
-        hit1<=line1[17] && (!mstore || line1[16]) &&
-              ((tm0 && line1[15:0]==te0[15:0]) || (tm1 && line1[15:0]==te1[15:0]));
         // Only a tag invalidation can make the lookup sampled in M stale.
         // Other harts often use the same page offset in unrelated physical
         // pages. A probe miss must not force this hart to refill its line.
         conflict<=(invalid0 || invalid1) && probe_set==ma[11:6];
     end
     wire hit=(hit0 || hit1) && !conflict;
+
+    // On HP0 builds keep the recently used way, even when a stream of
+    // inputs aliases a hot stack or accumulator line. Register the hint
+    // after T. A new fill always wins; invalid ways and exact tag matches
+    // still take priority in choose1. Never write tags on a local hit.
+    reg recent,keep_zero;
+    reg [5:0] recent_set;
+    wire [5:0] hint_set=cmd==DTAG ? set_no : recent_set;
+    always @(posedge clk) begin
+        recent<=PA>28 && !reset && tv && (tload || tstore) && mapped && hit;
+        keep_zero<=hit0;
+        recent_set<=ta[11:6];
+        if(cmd==DTAG || recent)
+            next_way[hint_set]<=cmd==DTAG ? !fill_way : keep_zero;
+    end
     // A real collision is detected from the full physical BRAM row.
     // Suppress that read, cancel the uncommitted load and reuse the
     // preceding store's sequential link as the exact local restart PC.
@@ -597,7 +679,18 @@ module mc_core(
         sign_load<=!mi[14];
     end
     wire [15:0] pair=ta[1] ? q[31:16] : q[15:0];
-    wire [7:0] octet=ta[0] ? pair[15:8] : pair[7:0];
+    wire [7:0] octet;
+    if(SPLIT_TAGS) begin : byte_load
+        // The wide TLB decision arrives in T. In parallel, select one
+        // byte in each RAM bank without waiting for the common word mux.
+        // KEEP here blocks synchronous D-cache BRAM inference in Vivado.
+        wire [7:0] byte0,byte1;
+        assign byte0=q0[{ta[1:0],3'd0}+:8];
+        assign byte1=q1[{ta[1:0],3'd0}+:8];
+        assign octet=data_way ? byte1 : byte0;
+    end else begin : local_byte
+        assign octet=ta[0] ? pair[15:8] : pair[7:0];
+    end
     // A halfword's sign is always the high byte of the selected pair.
     // Read one sign per way in parallel with the ordinary data mux.
     // This keeps the sign path independent from the low-byte shifter.
@@ -623,7 +716,7 @@ module mc_core(
     end
     always @(posedge clk) begin
         if(reset) begin
-            pending<=0; active<=0; priv<=1; div_req<=0;
+            pending<=0; active<=0; priv<=1; sum_enabled<=0; div_req<=0;
             qv<=0; dv<=0; xv<=0; mv<=0; tv<=0; wv<=0;
         end else begin
             wv<=textwr || (tv && !issue_stop);
@@ -668,7 +761,7 @@ module mc_core(
                 div_req<=0; active<=1;
             end
             if(run) begin
-                active<=1; pending<=0; priv<=idx[0];
+                active<=1; pending<=0; priv<=idx[0]; sum_enabled<=idx[2];
                 qv<=0; dv<=0; xv<=0; mv<=0; tv<=0;
             end
         end
@@ -681,12 +774,12 @@ module mc_core(
     wire reading_reg=cmd==PC || cmd==INS || cmd==VA || cmd==RDREG;
     wire respond=stolen || ((reading_reg || cmd==PAGE_COUNT || cmd==PROBE_RESULT));
     wire [1:0] port=stolen ? 3 : reading_reg ? 0 : cmd==PAGE_COUNT ? 1 : 2;
-    wire [31:0] snooped={dirty,local_match,14'd0,oldpage};
+    wire [31:0] snooped={dirty,local_match,{(30-PN){1'b0}},oldpage};
     always @(posedge clk) begin
         if(!respond) dout<=0;
         else case(port)
           0: dout<=read_value;
-          1: dout<={4'b0,req_page,4'b0,retired[7:0]};
+          1: dout<={{(20-PN){1'b0}},req_page,4'b0,retired[7:0]};
           2: dout<=snooped;
           3: dout<=q;
         endcase
@@ -725,6 +818,16 @@ module mc_core(
         end
     end
     wire [3:0] mask=ti[13] ? 4'b1111 : ti[12] ? (ta[1] ? 4'b1100 : 4'b0011) : 4'b0001 << ta[1:0];
+    reg expected_hit0,expected_hit1;
+    always @(posedge clk) begin
+        expected_hit0<=line0[PN+1] && (!mstore || line0[PN]) &&
+            ((tm0 && line0[PN-1:0]==te0[PN-1:0]) || (tm1 && line0[PN-1:0]==te1[PN-1:0]));
+        expected_hit1<=line1[PN+1] && (!mstore || line1[PN]) &&
+            ((tm0 && line1[PN-1:0]==te0[PN-1:0]) || (tm1 && line1[PN-1:0]==te1[PN-1:0]));
+        if(!reset && tv && memory && mapped &&
+           {hit0,hit1}!=={expected_hit0,expected_hit1})
+            $fatal(1,"physical cache tag mismatch");
+    end
     wire [3:0] expected_en=(tv && tstore && !issue_stop) ? mask : 4'h0;
     always @(posedge clk) if(!reset) begin
         if(qv && qhit && (call_q!==(qi[11:7]==1 && (qi[6:0]==JAL || qi[6:0]==JALR)) ||
@@ -737,7 +840,15 @@ module mc_core(
             $fatal(1,"overlapping tag commands");
         if(div_ack && (active || wv || !div_req || !reply_slot(cmd)))
             $fatal(1,"divider completion conflict");
+        if(tv && tload && !issue_stop && octet!==(ta[0] ? pair[15:8] : pair[7:0]))
+            $fatal(1,"load byte mismatch");
         if(tv && tdiv && !issue_stop) $fatal(1,"divide committed without assistance");
+        if(PA>28 && cmd==EVICT &&
+           (!pending || (kind!=READ_LINE && kind!=OWN_LINE) ||
+            idx[9:4]!==req_va[11:6] || din[PN-1:0]!==req_page))
+            $fatal(1,"wrong D refill page");
+        if(PA>28 && pending && run && (kind==READ_LINE || kind==OWN_LINE) && din!==req_pc)
+            $fatal(1,"wrong D refill restart");
         if(div_ack && fpc!=req_pc+4) $fatal(1,"divider resume");
         if(qv && fpc!=(qpred ? {qtarget,2'b0} : qpc+4)) $fatal(1,"fetch invariant");
         if(mv && (mjump || mbranch) && !mmiss && {mlink,2'b0}!=mpc+4) $fatal(1,"link PC");

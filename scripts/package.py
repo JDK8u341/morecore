@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Assemble a PYNQ payload only when the implementation and images agree."""
 import argparse
-import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import zipfile
 from implementation import implementation
+from mc_cpio import binaries
 
 root=Path(__file__).resolve().parents[1]
 
@@ -25,20 +25,7 @@ def digest(p):
 def fdt(dtb, *args):
     return subprocess.check_output(["fdtget", *args[:2], dtb, *args[2:]], text=True).strip().split()
 
-def binaries(archive):
-    data=gzip.decompress(archive.read_bytes())
-    p=0
-    while True:
-        require(data[p:p+6]==b"070701","invalid newc magic")
-        length=int(data[p+54:p+62],16)
-        ln=int(data[p+94:p+102],16)
-        name=data[p+110:p+109+ln].decode()
-        if name=="TRAILER!!!": break
-        start=(p+110+ln+3)&~3
-        yield name.lstrip("/"),data[start:start+length]
-        p=(start+length+3)&~3
-
-def validate_tree(img,n,hz,suffix):
+def validate_tree(img,n,hz,suffix,*,tickless=True):
     dtb=img/f"mc{n}{suffix}.dtb"
     cpus=subprocess.check_output(["fdtget","-l",dtb,"/cpus"], text=True).split()
     require(set(cpus)=={f"cpu@{h:x}" for h in range(n)}, "hart IDs")
@@ -56,7 +43,7 @@ def validate_tree(img,n,hz,suffix):
     require(fdt(dtb,"-t","x","/chosen","linux,initrd-end")==[f"{end:x}"],"ramdisk length")
     k=max(1,(2*n+2)//5) if not suffix else 2
     mask=[a for a in fdt(dtb,"-t","s","/chosen","bootargs") if a.startswith("nohz_full=")]
-    require(mask==([f"nohz_full={k}-{n-1}"] if k<n else []),"tickless CPU selection")
+    require(mask==([f"nohz_full={k}-{n-1}"] if tickless and k<n else []),"tickless CPU selection")
 
 def validate(img,n,hz):
     for suffix in ("","-100"):

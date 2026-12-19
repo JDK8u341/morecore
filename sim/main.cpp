@@ -20,6 +20,9 @@ static unsigned long long setting(const char *s, unsigned long long d) {
 int main(int argc,char **argv) {
     Verilated::commandArgs(argc,argv);
     Vmc_soc m;
+#ifdef MC_HP0
+    m.host_event=0;
+#endif
     m.entry=setting("ENTRY",0x80000000);
     for(int i=1;i<argc;i++){
         if(argv[i][0]=='+') continue; // Verilog plusarg
@@ -60,6 +63,7 @@ int main(int argc,char **argv) {
                 random_delay=random_delay*1664525u+1013904223u;
                 delay+=random_delay%spread;
             }
+            assert(m.dram_addr < (1u<<22)); // model has only the local 256 MiB
             uint32_t *line=ram+(m.dram_addr<<4);
             if(m.dram_store){
                 assert(written==65535); written=0; memcpy(line,wr,64);stores++;

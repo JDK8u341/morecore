@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
+images=${MC_IMAGES:-$MC/images}
+mkdir -p "$images"
 N=${N:-26}
 RUNS=${RUNS:-2000000}
 mkdir -p "$B/bench"
@@ -14,10 +16,10 @@ for file in dhry_1.c dhry_2.c port.c strings.S; do
 done
 "$B/bin/mc-gcc" "${opts[@]}" -c "$src/linux.c" -o linux.o
 "$B/bin/mc-gcc" -Wl,--relax linux-dhry_1.c.o linux-dhry_2.c.o linux-strings.S.o linux-port.c.o linux.o -o dhrystone
-${CROSS_COMPILE}strip -o "$MC/images/dhrystone" dhrystone
+${CROSS_COMPILE}strip -o "$images/dhrystone" dhrystone
 ${CROSS_COMPILE}objdump -d dhrystone >linux.dis
 ${CROSS_COMPILE}gcc "${bare[@]}" -O2 -mrelax -DHARTS="$N" -DRUNS="$RUNS" -c "$src/bare.c" -o bare.o
 ${CROSS_COMPILE}gcc "${bare[@]}" -static -nostdlib -Wl,--relax,--no-relax-gp,--build-id=none,-T,"$src/bare.ld" \
     "$src/boot.S" bare-dhry_1.c.o bare-dhry_2.c.o bare-strings.S.o bare-port.c.o bare.o -o bare.elf
 ${CROSS_COMPILE}objdump -d bare.elf >bare.dis
-${CROSS_COMPILE}objcopy -O binary bare.elf "$MC/images/dhry-$N-$RUNS.bin"
+${CROSS_COMPILE}objcopy -O binary bare.elf "$images/dhry-$N-$RUNS.bin"

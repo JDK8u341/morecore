@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Execute the Makefile and every compiler on this machine.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export PATH="$here:$PATH"
+if test -x "$here/riscv32-linux-musl-gcc"; then
+    prefix=riscv32-linux-musl-
+else
+    prefix=
+fi
+test -x "$here/${prefix}gcc" && test -x "$here/make" || {
+    echo 'mc-make must be installed alongside make and gcc' >&2
+    exit 2
+}
+jobs=${MC_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*) echo 'MC_JOBS must be a positive integer' >&2;exit 2;; esac
+test "$jobs" -ge 1 || exit 2
+case "${MC_CACHE:-1}" in
+    0) ;;
+    1)
+        test -x "$here/ccache" || { echo 'ccache missing, set MC_CACHE=0 to skip it' >&2;exit 2; }
+        export CCACHE_PATH="$PATH"
+        export PATH="$here/../cache-bin:$PATH"
+        # The default cache is private to this exact development kit.
+        unset CCACHE_PREFIX CCACHE_PREFIX_CPP
+        tag=$(cat "$here/../toolchain.id")
+        case "$tag" in ''|*[!0-9a-f]*) exit 2;; esac
+        export CCACHE_DIR="${MC_CACHE_DIR:-$HOME/.cache/morecore/$tag}"
+        export CCACHE_MAXSIZE="${MC_CACHE_SIZE:-64M}"
+        export CCACHE_COMPRESS=1
+        ;;
+    *) echo 'MC_CACHE must be 0 or 1' >&2;exit 2;;
+esac
+export CROSS_COMPILE=$prefix
+# Canadian builds of make can record the build host's g++ triplet.
+# Environment defaults still allow Makefile assignments and command-line overrides.
+export CC=gcc CXX=g++ AR=ar AS=as LD=ld NM=nm RANLIB=ranlib
+export OBJCOPY=objcopy OBJDUMP=objdump STRIP=strip
+# Preserve compiler and archiver flags in upstream Makefiles. The private
+# bin directory also provides the unprefixed program names (cc, ar, ...).
+# A recursive make must inherit the parent's jobserver.
+case ${MAKEFLAGS:-} in *--jobserver-*) exec "$here/make" "$@";; esac
+for arg in "$@"; do
+    case "$arg" in -j*|--jobs|--jobs=*) exec "$here/make" "$@";; esac
+done
+exec "$here/make" -j"$jobs" "$@"

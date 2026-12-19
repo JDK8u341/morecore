@@ -1,0 +1,27 @@
+#!/bin/sh
+# Invoke from the PS console after closing guest applications.
+set -eu
+cd /
+ssh_busy() {
+    awk '$2 ~ /:0016$/ && $4 == "01" {busy=1} END {exit !busy}' /proc/net/tcp
+}
+if ssh_busy; then
+    sleep 1
+    if ssh_busy; then
+        echo "Close active PL SSH sessions before stopping" >&2
+        exit 1
+    fi
+fi
+# A busy mount must leave the worker and login services available.
+sync
+bound=0
+if mountpoint -q /root; then umount /root; bound=1; fi
+if mountpoint -q /persist && ! umount /persist; then
+    if [ "$bound" = 1 ]; then mount -o bind /persist/root /root; fi
+    exit 1
+fi
+for pid in /run/dropbear.pid /run/udhcpc.pid /run/mcname.pid /run/mcworker.pid; do
+    if [ -s "$pid" ]; then kill "$(cat "$pid")" 2>/dev/null || :; fi
+done
+echo 'MoreCore storage offline'
+poweroff -f

@@ -1,14 +1,42 @@
 #!/bin/sh
 /bin/busybox --install -s /bin
 export PATH=/bin:/sbin:/usr/bin
+export HOME=/root TERM=vt100
+umask 022
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
-mount -t tmpfs tmpfs /tmp
-mount -t tmpfs tmpfs /dev/shm
+chmod 0755 /
+chmod 0700 /root
+# Quotas are ceilings, not reservations. Leave room for applications
+# even if a build fills /tmp or a process fills POSIX shared memory.
+mount -o remount,size=48m rootfs / || echo 'Using kernel rootfs limit'
+mount -t tmpfs -o size=32m,mode=1777,nosuid,nodev tmpfs /tmp
+mount -t tmpfs -o size=32m,mode=1777,nosuid,nodev tmpfs /dev/shm
+# Stock Linux uses an external bus driver. The tuned kernel includes it.
+# Load the optional time source before mounting or modifying storage.
+if [ -f /sbin/mc-i2c.ko ] && [ -r /proc/modules ]; then
+    if ! grep -q '^mc_i2c ' /proc/modules; then
+        insmod /sbin/mc-i2c.ko || echo 'No PL I2C adapter'
+    fi
+fi
+if [ -f /sbin/mc_platform.ko ]; then
+    insmod /sbin/mc_platform.ko || echo 'No PS devices'
+fi
+if [ -w /proc/sys/kernel/modules_disabled ]; then
+    echo 1 >/proc/sys/kernel/modules_disabled
+fi
+if [ -x /bin/mcclock ]; then
+    [ ! -c /dev/rtc0 ] || ln -sf rtc0 /dev/rtc
+    mcclock boot || echo 'Clock initialization failed'
+fi
 hostname morecore
+ip link set lo up
+if [ -x /sbin/mc-init ]; then
+    /sbin/mc-init || echo 'MoreCore platform incomplete. Console available.'
+fi
 echo
 uname -a
 echo "Online CPUs $(cat /sys/devices/system/cpu/online)"

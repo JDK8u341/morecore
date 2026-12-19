@@ -15,6 +15,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef MC_GP0_BASE
+#define MC_GP0_BASE 0x40000000
+#endif
+
 static volatile uint32_t *reg;
 enum {ID=0,CMD=1,ADDR=2,ONLINE=3,CHARIO=4,INDEX=5,VALUE=6,
       CYC_L=8,CYC_H=9,PC=10,INS=11,TVAL=12,CAUSE=13,DEBUG=14,MISS=15};
@@ -33,8 +37,10 @@ static uint64_t ticks(void){
     return ((uint64_t)h<<32)|l;
 }
 static void status(void) {
-    printf("ID=%08x status=%02x online=%04x cycles=%" PRIu64 " PC=%08x ins=%08x cause=%08x tval=%08x debug=%08x L2miss=%u\n",
-        reg[ID],reg[CMD],reg[ONLINE],ticks(),reg[PC],reg[INS],reg[CAUSE],reg[TVAL],reg[DEBUG],reg[MISS]);
+    unsigned debug=reg[DEBUG],dropped=debug>>21;
+    printf("ID=%08x status=%02x online=%04x cycles=%" PRIu64 " PC=%08x ins=%08x cause=%08x tval=%08x debug=%08x console_dropped=%u%s L2miss=%u\n",
+        reg[ID],reg[CMD],reg[ONLINE],ticks(),reg[PC],reg[INS],reg[CAUSE],reg[TVAL],debug,
+        dropped,dropped==2047?"+":"",reg[MISS]);
 }
 // Time-sampled snapshots of the ordered service controller. This is a
 // residency profile, not an instruction counter or a count of requests.
@@ -148,12 +154,33 @@ static int tty;
 static volatile sig_atomic_t stop;
 static void restore(void){if(tty)tcsetattr(0,TCSANOW,&save);}
 static void interrupted(int sig){(void)sig;stop=1;}
-static int console(int timeout,const char *match){
+struct reply {
+    const char *end,*begin;
+    size_t end_at,begin_at;
+    int started,truncated;
+};
+static int token_byte(const char *s,size_t *pos,unsigned c){
+    if(!s || !*s)return 0;
+    *pos=c==(unsigned char)s[*pos]?*pos+1:(c==(unsigned char)s[0]);
+    return !s[*pos];
+}
+static int reply_byte(struct reply *r,unsigned word){
+    // Bit 9 belongs to the first valid byte following a gap. Old output
+    // left behind before the command frame is allowed to have gaps.
+    if(word&512){
+        r->begin_at=r->end_at=0;
+        if(r->started)r->truncated=1;
+    }
+    unsigned c=word&255;
+    if(!r->started && token_byte(r->begin,&r->begin_at,c))r->started=1;
+    return token_byte(r->end,&r->end_at,c);
+}
+static int console(int timeout,const char *match,const char *begin){
     int lock=open("/run/lock/morecore-console",O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);
     if(lock<0)fail("console lock");
     if(flock(lock,LOCK_EX|LOCK_NB))die("MoreCore console in use. Detach the other terminal with Ctrl-].");
     double end=now()+timeout;
-    size_t m=0;
+    struct reply reply={.end=match,.begin=begin};
     int in=1;
     if(isatty(0) && !tcgetattr(0,&save)){
         struct termios t=save;cfmakeraw(&t);
@@ -161,16 +188,20 @@ static int console(int timeout,const char *match){
     }
     signal(SIGINT,interrupted);signal(SIGTERM,interrupted);
     while(!stop) {
-        int activity=0;
-        for(int i=0;i<4096;i++){
+        // Drain a burst before doing a host write. A system call per byte
+        // makes a live terminal unnecessarily slow at boot and under load.
+        unsigned char buf[4096];
+        size_t count=0;
+        int activity=0,matched=0,gap=0;
+        while(count<sizeof buf){
             unsigned c=reg[CHARIO];if(!(c&256))break;
-            c&=255;
-            putchar(c);activity=1;
-            if(match){
-                m=c==(unsigned char)match[m]?m+1:(c==(unsigned char)match[0]);
-                if(!match[m])return 0;
-            }
+            buf[count++]=c&255;activity=1;
+            gap|=c&512;
+            if(reply_byte(&reply,c)){matched=1;break;}
         }
+        if(count && fwrite(buf,1,count,stdout)!=count)fail("console output");
+        if(gap)fprintf(stderr,"MoreCore: console output lost while TX FIFO was full\n");
+        if(matched)return reply.truncated?125:0;
         if(reg[CMD]&ERR)die("DDR bus error");
         if((reg[CMD]&HALTED) && !(reg[CMD]&TX) && !activity) {
             usleep(2000);
@@ -192,11 +223,11 @@ static int console(int timeout,const char *match){
     return 0;
 }
 int main(int argc,char **argv){
-    if(argc<2)die("mcctl status | clock | sample [COUNT] | ddrtest | ddrfull | bare FILE | linux [DIR [KERNEL]] | console [TIMEOUT [MATCH]] | stop");
+    if(argc<2)die("mcctl status | clock | sample [COUNT] | ddrtest | ddrfull | bare FILE | linux [DIR [KERNEL]] | console [TIMEOUT [MATCH [BEGIN]]] | stop");
     setbuf(stdout,NULL);
     int fd=open("/dev/mem",O_RDWR|O_SYNC);
     if(fd<0)fail("/dev/mem");
-    void *p=mmap(NULL,8192,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0x40000000);
+    void *p=mmap(NULL,8192,PROT_READ|PROT_WRITE,MAP_SHARED,fd,MC_GP0_BASE);
     if(p==MAP_FAILED)fail("GP0");
     reg=p;
     if((reg[ID]&0xffffff00)!=0x4d430200)die("Unexpected overlay ID");
@@ -221,7 +252,7 @@ int main(int argc,char **argv){
         load(dtb,0x8f000000,0x90000000);
         reg[CMD]=5;
     }else if(!strcmp(argv[1],"console")){
-        return console(argc>2?atoi(argv[2]):0,argc>3?argv[3]:NULL);
+        return console(argc>2?atoi(argv[2]):0,argc>3?argv[3]:NULL,argc>4?argv[4]:NULL);
     }else if(!strcmp(argv[1],"stop")){
         if(!(reg[CMD]&HALTED))die("Reset only after SBI shutdown");
         reg[CMD]=8;usleep(20000);wait_idle();

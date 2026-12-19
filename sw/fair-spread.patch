@@ -1,0 +1,82 @@
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -21,6 +21,7 @@
+  *  Copyright (C) 2007 Red Hat, Inc., Peter Zijlstra
+  */
+ #include <linux/energy_model.h>
++#include <linux/moduleparam.h>
+ #include <linux/mmap_lock.h>
+ #include <linux/hugetlb_inline.h>
+ #include <linux/jiffies.h>
+@@ -8142,6 +8143,56 @@
+ }
+ 
+ /*
++ * MoreCore has a single 32-bit run mask and one shared L2. A short
++ * parallel wakeup can finish before the next 25 Hz balance pass.
++ * Try an idle hart in the same scheduling domain for user threads of
++ * the same process. This is a placement hint, never an affinity change.
++ */
++static bool mc_spread;
++module_param(mc_spread, bool, 0644);
++static DEFINE_PER_CPU(unsigned int, mc_cursor);
++
++static int mc_idle_sibling(struct task_struct *p, int cpu, int prev, int flags)
++{
++	struct sched_domain *sd;
++	unsigned long mask, low;
++	unsigned int cursor, i;
++
++	if (!(flags & (WF_FORK | WF_TTWU)) || flags & (WF_SYNC | WF_CURRENT_CPU) ||
++	    !in_task() || !current->mm || !same_thread_group(p, current) ||
++	    nr_cpu_ids > BITS_PER_LONG || sched_asym_cpucap_active())
++		return -1;
++
++	sd = highest_flag_domain(cpu, flags & WF_FORK ? SD_BALANCE_FORK : SD_WAKE_AFFINE);
++	if (!sd)
++		return -1;
++
++	/* The caller holds p->pi_lock and RCU. Respect cpusets, hotplug
++	 * and isolation. CPU selection is rechecked by select_task_rq(). */
++	mask = cpumask_bits(sched_domain_span(sd))[0] &
++	       cpumask_bits(p->cpus_ptr)[0] & cpumask_bits(cpu_active_mask)[0];
++	mask &= ~BIT(cpu);
++	if ((flags & WF_TTWU) && (mask & BIT(prev)) && available_idle_cpu(prev) &&
++	    sched_cpu_cookie_match(cpu_rq(prev), p))
++		return prev;
++
++	/* Start at the high harts, away from the IRQ and networking CPUs.
++	 * A per-waker cursor avoids repeatedly inspecting a busy prefix. */
++	cursor = this_cpu_read(mc_cursor);
++	low = mask & (BIT(cursor) - 1);
++	while (mask) {
++		i = __fls(low ? low : mask);
++		if (available_idle_cpu(i) && sched_cpu_cookie_match(cpu_rq(i), p)) {
++			this_cpu_write(mc_cursor, i);
++			return i;
++		}
++		mask &= ~BIT(i);
++		low &= mask;
++	}
++	return -1;
++}
++
++/*
+  * select_task_rq_fair: Select target runqueue for the waking task in domains
+  * that have the relevant SD flag set. In practice, this is SD_BALANCE_WAKE,
+  * SD_BALANCE_FORK, or SD_BALANCE_EXEC.
+@@ -8184,6 +8235,14 @@
+ 	}
+ 
+ 	rcu_read_lock();
++	if (READ_ONCE(mc_spread)) {
++		int idle = mc_idle_sibling(p, cpu, prev_cpu, wake_flags);
++
++		if (idle >= 0) {
++			rcu_read_unlock();
++			return idle;
++		}
++	}
+ 	for_each_domain(cpu, tmp) {
+ 		/*
+ 		 * If both 'cpu' and 'prev_cpu' are part of this domain,

@@ -10,8 +10,23 @@ Files with a different notice retain their own license.
   Dhrystone 2.1 from Linux 6.6.76. The original files offer GPL-2.0-only
   OR BSD-2-Clause. The BSD terms are in sw/dhry/BSD-2-Clause. Changes
   replace kernel-specific allocation, reporting and time measurement.
-* sw/hz25.patch and sw/rv32-vtime.patch modify Linux kernel/Kconfig.hz
-  and arch/riscv/Kconfig and are provided under GPL-2.0-only. See LICENSES/GPL-2.0-only.txt.
+* sw/hz25.patch, sw/rv32-vtime.patch, sw/tiered-memory.patch,
+  sw/sv32-tlb.patch, sw/fair-spread.patch and sw/uniform-harts.patch modify
+  Linux and are provided under GPL-2.0-only. See LICENSES/GPL-2.0-only.txt.
+* sw/musl-gemm-thread.patch modifies the musl 1.2.5 thread list lock
+  for the static mcgemm executable. This patch is offered under the
+  same MIT license as the original code. See LICENSES/musl.txt in the
+  source tree or LICENSES/musl in the system package.
+* examples/board-build/gcc-14.3.0-morecore.patch modifies GCC 14.3.0
+  and is provided under GPL-3.0-or-later. The optional native compiler
+  kits include the GCC license and have matching source archives.
+* The optional board/emmc/probe.c has its own GPL-2.0-or-later notice.
+  It can be built locally against libblkid. ARM boot files and maintenance
+  images are specific to the owner's board and are not distributed.
+* The HP0 Linux drivers, UAPI, backend and tests have SPDX notices.
+  The optional platform build uses Dropbear 2026.95. Its license is
+  included in the generated package as dropbear.LICENSE. The isolated
+  QEMU test uses OpenSBI 1.6. sim/opensbi-hp0.patch is BSD-2-Clause.
 * sw/isa/LICENSE.riscv-tests contains the upstream BSD notice for the
   instruction tests fetched during a build.
 

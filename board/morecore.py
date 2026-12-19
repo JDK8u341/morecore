@@ -1,7 +1,7 @@
 """Notebook interface for PYNQ. All commands in run() go to the RISC-V shell.
 
-Unpack the release into /home/xilinx/morecore/<name> and point current to
-that directory. Run with the PYNQ Python environment on the ARM host.
+Run MoreCore("/home/xilinx/morecore/platform") for an OS release.
+An imported original notebook continues to use the current symlink. Run with the PYNQ Python environment on the ARM host.
 """
 import base64
 import gzip
@@ -16,12 +16,16 @@ import subprocess
 
 
 class MoreCore:
-    def __init__(self, release="/home/xilinx/morecore/current"):
+    def __init__(self, release=None):
+        if release is None:
+            local = Path(__file__).resolve().parent
+            release = local if (local / "implementation.json").is_file() else "/home/xilinx/morecore/current"
         self.path = Path(release).resolve(strict=True)
         self.info = json.loads((self.path / "implementation.json").read_text())
         self.n = int((self.path / "CORES").read_text())
         self.tick = int((self.path / "DEFAULT_HZ").read_text())
-        self._host("bash", "run.sh", "verify")
+        self.platform = "shared_mib" in self.info
+        self._host("bash", "platform.sh" if self.platform else "run.sh", "verify")
         spec = importlib.util.spec_from_file_location("_mc_guest", self.path / "guest.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -56,11 +60,43 @@ class MoreCore:
         if info["state"] & 31 != 5 or info["mask"] != (1 << self.n) - 1:
             raise RuntimeError("PL Linux must be running and all CPUs online. " + info["raw"])
 
-    def boot(self, *, replace=False, tick=None):
+    def boot(self, *, replace=False, tick=None, shared_mib=None, lan=True, ram_mib=None,
+             linux="morecore"):
         """Explicit operation. Replacing PL discards all guest RAM."""
+        if linux not in ("morecore", "upstream", "local", "local-morecore"):
+            raise ValueError("linux must be morecore, upstream, local or local-morecore")
+        if linux != "morecore":
+            if not self.platform or not self.info.get("upstream"):
+                raise ValueError("This package lacks the upstream kernel")
+            required = 25 if linux == "local-morecore" else 100
+            if tick not in (None, required):
+                raise ValueError(f"{linux} requires {required} Hz")
+            tick = required
+            if linux in ("local", "local-morecore"):
+                if shared_mib is not None or ram_mib is not None:
+                    raise ValueError("The local system has no shared memory")
+                log = self._host("bash", "platform.sh", "boot-local" if replace else "start-local",
+                                 "morecore" if linux == "local-morecore" else "upstream", privileged=True)
+                self._ready()
+                return log
         tick = self.tick if tick is None else tick
         if tick not in (25, 100):
             raise ValueError("tick must be 25 or 100")
+        if self.platform:
+            defaults = self.info.get("defaults", {})
+            if shared_mib is None:
+                shared_mib = defaults.get("pool_mib", 32)
+            if ram_mib is None:
+                ram_mib = defaults.get("ram_mib", 192)
+            if shared_mib not in self.info["shared_mib"]:
+                raise ValueError("Unsupported HP0 pool size")
+            if ram_mib not in self.info["ram_mib"]:
+                raise ValueError("Unsupported normal RAM size")
+            log = self._host("env", f"MC_LINUX={linux}", f"MC_TICK_HZ={tick}", "bash", "platform.sh",
+                             "boot" if replace else "start", str(shared_mib),
+                             "lan" if lan else "private", str(ram_mib), privileged=True)
+            self._ready()
+            return log
         if replace:
             print(self._host("bash", "run.sh", "load", privileged=True), end="")
         if self.status()["state"] & 31 != 1:
@@ -71,6 +107,56 @@ class MoreCore:
                          privileged=True, data=b"")
         self._ready()
         return log
+
+    def stop(self):
+        """Unmount the PS disk, halt the guest and release its DMA pool."""
+        if not self.platform:
+            raise RuntimeError("Use the original release's shutdown sequence")
+        return self._host("bash", "platform.sh", "stop", privileged=True)
+
+    def memory(self):
+        """Read current PS memory assignments and HP0 space from the running guest."""
+        out = self.run("if test -c /dev/mcshm; then mcbuf status; else echo local; fi").strip()
+        if out == "local":
+            return dict(ram_mib=0, pool_mib=0, free_kib=0, features=0, irq=0, events=0)
+        match = re.search(r"normal=(\d+) MiB HP0=(\d+) MiB free=(\d+) KiB "
+                          r"flags=0x([a-f0-9]+) irq=(\d+) events=(\d+)", out)
+        if not match:
+            raise RuntimeError("Unexpected MC_STATS format: " + out)
+        return dict(ram_mib=int(match[1]), pool_mib=int(match[2]), free_kib=int(match[3]),
+                    features=int(match[4], 16), irq=int(match[5]), events=int(match[6]))
+
+    def compute(self, mib=4, cores=None, rounds=64):
+        """Run and verify two in-place uint32 passes in shared PS memory."""
+        if not self.platform:
+            raise RuntimeError("An HP0 platform release is required")
+        self._ready()
+        out = self._host("bash", "platform.sh", "compute", str(mib),
+                         str(self.n if cores is None else cores), str(rounds), privileged=True)
+        return json.loads(out)
+
+    def matrix(self, n=416, cores=None, *, warm=True, jobs=1):
+        """Submit two verified batches of independent signed 16-bit products."""
+        if self.info.get("worker") != "sw/mc_matmul.c":
+            raise RuntimeError("This kernel does not provide the matrix example")
+        harts = self.n if cores is None else int(cores)
+        n, jobs = int(n), int(jobs)
+        if not 1 <= jobs <= 4096:
+            raise ValueError("Use between 1 and 4096 products per batch")
+        if not 1 <= harts <= self.n or not 4 <= n <= 1024 or n % 4:
+            raise ValueError("Use an online team and a multiple of 4 from 4 to 1024")
+        self._ready()
+        mode = "team" if warm else "sleep"
+        output = self._host("bash", "platform.sh", "matrix", str(n), str(harts), mode, str(jobs),
+                            privileged=True)
+        spec = importlib.util.spec_from_file_location("_mc_matrix", self.path / "matrixbench.py")
+        bench = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bench)
+        row = bench.parse(output, 1, n, mode, harts, jobs)
+        del row["trial"]
+        row["checked"] = int(row["checked"])
+        row["ms_per_matrix"] = float(row["total_ms"])/(2*jobs)
+        return {k: float(v) if "_ms" in k else v for k, v in row.items()}
 
     def run(self, line, timeout=120):
         """Run a command on the PL guest and return its standard console output."""
