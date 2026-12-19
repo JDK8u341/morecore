@@ -32,6 +32,8 @@ cat >localoptions.h <<'EOF'
 #define DROPBEAR_SVR_LOCALSTREAMFWD 0
 #define DROPBEAR_SVR_REMOTESTREAMFWD 0
 #define DROPBEAR_SVR_X11FWD 0
+#define DEFAULT_ROOT_PATH "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin:/usr/local/sbin"
+#define DEFAULT_PATH "/usr/bin:/bin:/usr/local/bin"
 EOF
 export CC="$B/bin/mc-gcc" AR=${CROSS_COMPILE}ar RANLIB=${CROSS_COMPILE}ranlib
 export CFLAGS="-Os -fno-strict-aliasing -ffunction-sections -fdata-sections"

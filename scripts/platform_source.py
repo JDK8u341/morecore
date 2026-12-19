@@ -24,7 +24,7 @@ release = root / "release"
 folders = ("rtl", "board", "sw", "scripts", "sim", "assets", "profiles", "docs", "LICENSES", "examples")
 suffixes = set(".sv .svh .v .vh .tcl .xdc .dtsi .sh .py .c .h .S .cpp .cs .ps1 .patch .ld .md .tsv .csv .conf "
                ".svg .txt .riscv-tests".split())
-other = {"sw/init", "sw/mc-dhcp", "sw/mc-init", "sw/mc-poweroff", "sw/os-release",
+other = {"sw/init", "sw/mc-dhcp", "sw/mc-init", "sw/mc-root", "sw/mc-poweroff", "sw/os-release",
          "sw/mc_defconfig", "sw/platform_defconfig", "sw/rtc_defconfig", "sw/dhry/BSD-2-Clause",
          "scripts/mc-gcc", "board/platform/Makefile", "examples/board-build/mc-make",
          "assets/short-report.html", "docs/hp26yz2-short.html",

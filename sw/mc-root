@@ -1,0 +1,117 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# The initramfs is the lower layer, and the only place PID 1 ever runs.
+# The guest chroot has no mount of the ext4 upper or work directories.
+set -u
+root=/sysroot
+directory() {
+    [ -d "$1" ] && [ ! -L "$1" ] || { echo "Unsafe directory $1" >&2; exit 1; }
+}
+prepare() {
+    set -e
+    [ -b /dev/mcd0 ]
+    mountpoint -q /run
+    # Defaults belong to the RAM layer. An edited or deleted file in the
+    # persistent layer must not be regenerated on the next boot.
+    printf 'MoreCore OS  |  PL Linux  |  Run neofetch for system details\n' >/etc/motd
+    printf 'root:*:0:0:MoreCore:/root:/bin/sh\n' >/etc/passwd
+    printf 'root:x:0:\n' >/etc/group
+    printf '/bin/sh\n' >/etc/shells
+    printf 'morecore\n' >/etc/hostname
+    printf '127.0.0.1 localhost morecore\n10.88.0.1 ps\n' >/etc/hosts
+    ln -s /proc/mounts /etc/mtab
+    ln -s /run/resolv.conf /etc/resolv.conf
+    : >/run/resolv.conf
+    mount -t ext4 -o nodev,nosuid,noatime /dev/mcd0 /mnt
+    [ -f /mnt/layout ] && [ ! -L /mnt/layout ] || exit 1
+    [ "$(cat /mnt/layout)" = 'MoreCore overlay 1' ]
+    for d in data upper work; do directory "/mnt/$d"; done
+    for d in root etc etc/dropbear; do
+        p=/mnt/data/$d
+        [ -e "$p" ] || mkdir -m 700 "$p"
+        directory "$p"
+    done
+    [ "$(stat -c %a /mnt/data/root)" = 700 ] || chmod 700 /mnt/data/root
+    [ "$(stat -c %a /mnt/data/etc/dropbear)" = 700 ] || chmod 700 /mnt/data/etc/dropbear
+    mount -t overlay -o noatime,nodev,nosuid,lowerdir=/,upperdir=/mnt/upper,workdir=/mnt/work,redirect_dir=on overlay "$root"
+    for d in proc sys dev dev/pts dev/shm run tmp persist root; do
+        directory "$root/$d"
+        case "$d" in
+            persist) from=/mnt/data ;;
+            root) from=/mnt/data/root ;;
+            *) from=/$d ;;
+        esac
+        mount -o bind "$from" "$root/$d"
+    done
+    chroot "$root" /sbin/mc-init
+}
+
+teardown() {
+    # Never use a lazy or forced detach. A failed unmount leaves the PS
+    # backend online, and an operator can inspect it on the RAM console.
+    for name in dropbear udhcpc mcname mcworker; do
+        [ -f "/run/$name.pid" ] || continue
+        pid=$(cat "/run/$name.pid")
+        case "$pid" in ''|*[!0-9]*) continue ;; esac
+        [ "$pid" -gt 1 ] && [ "$(cat /proc/"$pid"/comm 2>/dev/null)" = "$name" ] || continue
+        kill "$pid" 2>/dev/null || :
+        kill -CONT "$pid" 2>/dev/null || :
+    done
+    sync
+    for dir in "$root/root" "$root/persist" "$root/tmp" "$root/run" \
+               "$root/dev/shm" "$root/dev/pts" "$root/dev" "$root/sys" "$root/proc" "$root" /mnt; do
+        grep -q " $dir " /proc/mounts || continue
+        count=0
+        while ! umount "$dir"; do
+            count=$((count+1))
+            [ "$count" -lt 20 ] || return 1
+            sleep 0.1
+        done
+    done
+    sync
+    # OverlayFS may release its private upper mount asynchronously.
+    count=0
+    while [ -d /sys/fs/ext4/mcd0 ]; do
+        count=$((count+1))
+        [ "$count" -lt 100 ] || return 1
+        sleep 0.1
+    done
+    echo 'MoreCore storage offline'
+    poweroff -f
+}
+
+if [ "${1:-}" = prepare ]; then
+    [ "$PPID" = 1 ] && [ ! -e /run/mc-console.pid ] || exit 1
+    prepare
+    exit 0
+fi
+
+[ "$$" = 1 ] || exit 1
+if /sbin/mc-root prepare; then
+    uname -a
+    echo "Online CPUs $(cat /sys/devices/system/cpu/online)"
+    head -4 /proc/meminfo
+    echo 'MoreCore Linux ready'
+    while :; do
+        setsid cttyhack chroot "$root" /bin/sh -c 'echo $$ >/run/mc-console.pid; exec /bin/sh -i'
+        if [ -f /run/mc-stop ]; then
+            rm -f /run/mc-stop
+            teardown
+            echo 'MC-STOP-FAILED'
+            break
+        fi
+        sleep 1
+    done
+fi
+# Never announce readiness or present a writable RAM substitute for the
+# user's disk. Keep a separate console to diagnose a damaged system.
+echo 'MoreCore recovery: persistent root unavailable. RAM console only.'
+while :; do
+    setsid cttyhack /bin/sh -c 'echo $$ >/run/mc-console.pid; exec /bin/sh -i'
+    if [ -f /run/mc-stop ]; then
+        rm -f /run/mc-stop
+        teardown
+        echo 'MC-STOP-FAILED'
+    fi
+    sleep 1
+done

@@ -53,6 +53,15 @@ mc = morecore_os.MoreCore(release)
 print(mc.path)
 print(mc.info["os"], mc.info["version"], mc.info["board"], mc.n, "harts")
 """, "code")
+    if directory.startswith("morecore-os-1_1_"):
+        add("""
+### 系统盘
+
+1.1 使用独立的 `pl-system.ext4`。从 1.0 升级时先在 PYNQ 终端完成 `storage-migrate`。
+启动后，`/`、`/persist`、`/root` 共用同一份空间。系统配置、安装的软件和用户数据会保留。
+`/tmp`、`/dev/shm` 和 `/run` 使用 RAM。切换回 1.0 只会看到旧盘的数据。无 PS 服务的独立模式仅使用内存。
+""")
+        add('print(mc.storage())', "code")
     add("""
 ### 启动
 

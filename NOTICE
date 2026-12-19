@@ -13,6 +13,9 @@ Files with a different notice retain their own license.
 * sw/hz25.patch, sw/rv32-vtime.patch, sw/tiered-memory.patch,
   sw/sv32-tlb.patch, sw/fair-spread.patch and sw/uniform-harts.patch modify
   Linux and are provided under GPL-2.0-only. See LICENSES/GPL-2.0-only.txt.
+* sw/busybox-df.patch modifies the BusyBox 1.36.1 df applet to resolve
+  visible paths on bind mounts and OverlayFS. It is provided under
+  GPL-2.0-only. See LICENSES/GPL-2.0-only.txt and the BusyBox source.
 * sw/musl-gemm-thread.patch modifies the musl 1.2.5 thread list lock
   for the static mcgemm executable. This patch is offered under the
   same MIT license as the original code. See LICENSES/musl.txt in the

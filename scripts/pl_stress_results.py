@@ -160,9 +160,14 @@ def group(text, release):
             "incomplete group")
     batches = re.split(r"(?=^STOP group=)", text, flags=re.M)[1:]
     require(len(batches) == len(rows), "incomplete stops")
-    if not json.loads((release/"implementation.json").read_text())["version"].startswith("0."):
+    meta = json.loads((release/"implementation.json").read_text())
+    if not meta["version"].startswith("0."):
         require(all(re.search(r"FSCK PASS memory_returned=1\s+BOOT CLOCK PASS before_persist=1\s+"
                               r"CLOCK version=", segment) for segment in batches), "boot clock order")
+    if meta.get("rootfs") == "overlay":
+        require(text.count("ROOT PASS ") == len(rows) and all(
+            re.search(r"^ROOT PASS persistent=7 volatile=3\s+RESTART PASS ", segment, re.M)
+            for segment in batches), "persistent and temporary roots not verified after every restart")
     for n, row in enumerate(rows, 1):
         require(row[:4] == (ident, str(n), guests[n][0], sample), "group order or sample changed")
         segment = batches[n-1]

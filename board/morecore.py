@@ -114,6 +114,12 @@ class MoreCore:
             raise RuntimeError("Use the original release's shutdown sequence")
         return self._host("bash", "platform.sh", "stop", privileged=True)
 
+    def storage(self):
+        """Report the PS filesystem, provisioned image and remaining PS space."""
+        if not self.platform:
+            raise RuntimeError("An OS platform release is required")
+        return self._host("bash", "platform.sh", "storage-info", privileged=True)
+
     def memory(self):
         """Read current PS memory assignments and HP0 space from the running guest."""
         out = self.run("if test -c /dev/mcshm; then mcbuf status; else echo local; fi").strip()

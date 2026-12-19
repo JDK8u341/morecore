@@ -64,7 +64,10 @@ def main():
         edit(r"^SwapTotal:.+$", "SwapTotal: 1024 kB", "memory or swap")
         edit(r"min_kib=\d+", "min_kib=0", "memory measurements")
         edit(r"^earlycon=.+$", "earlycon=sbi console=ttyS0", "kernel command line")
-        edit(r"^(tmpfs|/dev/mcd0) +\d+ ", r"\1 4096 ", "filesystem changed")
+        edit(r"^(tmpfs|/dev/mcd0|overlay) +\d+ ", r"\1 4096 ", "filesystem changed")
+        if re.search(r"^overlay +\d+", raw, re.M):
+            edit(r"^overlay (.+) /$", r"overlay \1 /elsewhere", "filesystem changed")
+            edit(r"^overlay ", "/dev/mcd0 ", "filesystem changed")
         edit(r"^PL host=morecore ", "PL host=another ", "compiler host")
         edit(r"cc_count=34 ", "cc_count=33 ", "build count")
         edit(r"links=2 ", "links=1 ", "build count")

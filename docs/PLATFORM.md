@@ -1,4 +1,4 @@
-# MoreCore OS 1.0 · 双 Linux 平台
+# MoreCore OS 1.1 · 双 Linux 平台
 
 <img src="../assets/morecore-os.svg" alt="MoreCore OS" width="112">
 
@@ -75,19 +75,20 @@ mcgemm 104 104 104 auto 1
 先确认板型、DDR3 接线、MIG 和时钟与发布包完全匹配。其他板参见[移植说明](PORTING.md)。首次安装需要与 ARM 运行内核匹配的构建目录、GCC、make、systemd、iproute2、e2fsprogs、OpenSSH 工具、TUN 和 macvlan。PYNQ 的 Python 路径来自 `board.conf`。镜像内没有用户私钥和通用登录密码。
 
 1. 在电脑上核对发布包 SHA-256。把运行包和自己的 **Ed25519 公钥** 复制到 ARM。保留私钥在电脑上。
-2. 在 ARM 的 `~/morecore/` 下解压，保留原始 `current` 和已有的 `platform` 链接。以下命令使用 1.0.0 的独立版本目录。
+2. 在 ARM 的 `~/morecore/` 下解压，保留原始 `current` 和已有的 `platform` 链接。以下命令使用 1.1.0 的独立版本目录。
 3. 先完成存储和公钥配置。确认 FPGA 可替换后再执行 `boot`。该命令会替换当前 PL 设计并清空易失内存，保留 ARM Linux 和 SD 引导分区。
 
 ```sh
-cd ~/morecore/morecore-os-1_0_0-ac880-pro
+cd ~/morecore/morecore-os-1_1_0-ac880-pro
 bash platform.sh verify
-sudo bash platform.sh setup ~/workstation.pub 512
+sudo bash platform.sh storage-plan auto
+sudo bash platform.sh setup ~/workstation.pub auto
 sudo bash platform.sh boot 64 lan 512
 sudo bash platform.sh status
 sudo bash platform.sh run 'cat /run/ssh/host.pub' | ssh-keygen -lf -
 ```
 
-`setup` 在 ARM 编译驱动、C 服务、静态库与工具，默认使用 `/var/cache/morecore/$(uname -r)` 的内核构建副本。可通过 `KDIR` 指定准备好的树。已有 ext4 文件会保留原大小和内容。命令会将指定公钥设为下一次启动时的唯一 PL 登录公钥。替换公钥可用 `sudo bash platform.sh authorize ~/new.pub`。只传公钥，不要复制私钥。请在可信 ARM 上执行经过校验的包，包及其板型配置将以管理员权限运行。
+`setup` 在 ARM 编译驱动、C 服务、静态库与工具，默认使用 `/var/cache/morecore/$(uname -r)` 的内核构建副本。可通过 `KDIR` 指定准备好的树。首次安装用 `auto` 根据剩余空间建盘，省略大小时采用板型配置的 `DISK_MIB`。已有登录公钥或待迁移的 1.0 盘时请按下面的升级方法操作。替换登录公钥可用 `sudo bash platform.sh authorize ~/new.pub`，将在下次启动生效。只传公钥，不要复制私钥。请在可信 ARM 上执行经过校验的包，包及其板型配置将以管理员权限运行。
 
 本次实测使用 64 MiB 连续池和 512 MiB 普通扩展，启动前 PS 需有超过 704 MiB 可用内存。板型默认值为 32 和 192，PS 余量不足时可试 `boot 32 lan 192`。如需先做空载硬件检查，用以下三条命令替换 `boot`。测试只在 PL 空闲时运行，使用专用的 1 MiB 测试窗口。
 
@@ -99,9 +100,9 @@ sudo bash platform.sh start 64 lan 512
 
 ### 保留现有安装升级或回退
 
-将新版本解压到独立目录，保留旧目录、登录公钥和现有持久盘。新目录中先执行 `bash platform.sh verify` 和 `sudo bash platform.sh build`。后者只构建 PS 工具和驱动，不重新配置公钥或镜像。使用当前运行版本目录的 `sudo bash platform.sh stop` 正常停止，检查 `sudo bash platform.sh fsck`。在新目录运行 `sudo bash platform.sh boot 64 lan 512`。用 `status` 检查 `Source PS`、核数、共享池、持久盘、IP 和主机指纹，连接 PL 验证旧文件。确认后再切换 `platform` 链接。也可以一直在版本目录中管理，无需改动其他链接。
+按[1.1 安装与迁移](QUICKSTART-1.1.md)分目录安装。新目录的 `build` 只构建 PS 工具和驱动。先导出旧系统内存中的改动，正常停止旧版并在旧目录执行 `fsck`。离线异机备份后，在新目录执行 `sudo bash platform.sh storage-migrate auto`。这个步骤只在从 1.0 升级时执行一次。已有 1.1 盘时使用 `storage-info` 核对路径。启动后用 `status` 检查时钟、核数、共享池、持久盘、IP 和主机指纹。
 
-回退时，从正在运行的版本目录正常停止并检查磁盘，再从保留的旧目录启动。两个版本使用同一个持久盘，回退系统不会撤销用户文件的修改。保持 `current` 指向原版独立环境。若 PL 还在运行，启动器会保留存储服务供诊断，不能直接覆盖位流。
+回退时，从正在运行的版本目录正常停止并检查磁盘，再从保留的旧目录启动。**1.0 和 1.1 的磁盘独立，迁移后的更改不会互相同步。** 保持 `current` 指向原版独立环境。若 PL 还在运行，启动器会保留存储服务供诊断，不能直接覆盖位流。
 
 ### 生命周期和恢复
 
@@ -139,15 +140,15 @@ sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python -u oscheck.py --c
 
 | 位置 | 容量与用途 | 重启后 |
 | --- | --- | --- |
-| `/` | 可写 initramfs，48 MiB 上限 | 从镜像恢复 |
+| `/` | OverlayFS，内存基础系统加 ext4 可写层 | 新增、修改、重命名和删除均保留 |
 | `/tmp` 和 `/dev/shm` | 两个独立 tmpfs，各 32 MiB 上限 | 清空 |
-| `/persist` | `/dev/mcd0` ext4，默认后端文件 512 MiB | 保留 |
+| `/persist` | `/dev/mcd0` ext4 的数据子目录，兼容旧盘目录结构 | 保留 |
 | `/root` | `/persist/root` 绑定挂载 | 保留 |
-| `/run/ssh` | 本次启动的登录公钥和运行状态 | 重新生成 |
+| `/run`、`/var/run` | 同一个 8 MiB tmpfs，含本次启动的登录公钥和 DHCP 信息 | 重新生成 |
 
-BusyBox 编译时关闭 `FEATURE_SKIP_ROOTFS`，`df /` 和不带参数的 `df` 都可报告真实根挂载。tmpfs 数值是使用上限，空间按需消耗。绑定挂载与 `/persist` 共用容量。ext4 元数据、日志及保留空间会使 `df` 数值小于文件大小。
+以上为带 PS 服务的启动方式。独立模式仍使用 48 MiB 易失根。BusyBox 的 `df -h / /persist /root` 显示同一块盘的容量，三个数不能相加。ext4 元数据、日志及保留空间会使可用量小于文件大小。tmpfs 上限按需使用。设备、进程和内核视图均由内核生成。基础文件第一次修改时复制到 ext4，修改过的路径会遮住后续镜像的同名内容。不要在运行时直接操作 OverlayFS 的底层目录。
 
-PS 默认通过独占锁打开 `/var/lib/morecore/pl-data.ext4`，块设备以 512 字节扇区寻址，单次最多 128 KiB。有序处理读写、FLUSH 和 FUA，持久化请求由 ARM 执行 `fdatasync`。使用 `sudo bash platform.sh storage-info` 确认实际设备与镜像路径。默认 PYNQ 使用 SD。AC850-CORE 的 eMMC 与 SD 卡共用同一硬件通道，切换前先阅读[介质检查和迁移](EMMC.md)。运行时不能同时在 PS 上挂载、修改、缩容或检查镜像。正常停止后可直接备份整个文件，备份包含 PL 主机私钥，应按机密数据保护。
+PS 默认通过独占锁打开 `/var/lib/morecore/pl-system.ext4`，块设备以 512 字节扇区寻址，单次最多 128 KiB。有序处理读写、FLUSH 和 FUA，持久化请求由 ARM 执行 `fdatasync`。使用 `sudo bash platform.sh storage-info` 确认实际设备与镜像路径。默认 PYNQ 使用 SD。AC850-CORE 的 eMMC 与 SD 卡共用同一硬件通道，切换前先阅读[介质检查和迁移](EMMC.md)。运行时不能同时在 PS 上挂载、修改、缩容或检查镜像。正常停止后可直接备份整个文件，备份包含 PL 主机私钥，应按机密数据保护。
 
 | PL 物理地址 | 最大范围 | 所有者及用途 |
 | --- | --- | --- |
@@ -225,7 +226,7 @@ int multiply(unsigned n, unsigned harts, const int16_t *a, const int16_t *b, uin
 
 PS 的 DMA 映射与 PL 的缓存没有硬件一致性。PL 用 SBI 扩展 `0x09004d43` 逐行回收脏数据并等待 AXI 写响应。控制描述符与发布序号分隔缓存行，读写方只在交接后访问缓冲区。超时的请求会隔离相关缓冲，避免过期写入命中新分配。可参考 [Linux DMA API](https://docs.kernel.org/core-api/dma-api-howto.html)。
 
-完整包中的 `MoreCore-OS-1.0.ipynb` 使用 `/home/xilinx/morecore/morecore-os-1_0_0-ac880-pro` 和对应清单摘要，适合保留多版安装的 PYNQ。可在运行第一格前将环境变量 `MC_RELEASE_ROOT` 设为该版本目录的上级绝对路径。运行包内部的通用 `MoreCore-OS.ipynb` 默认使用 `/home/xilinx/morecore/platform`，仅在该路径确实指向目标版本时使用。若不确定，先用 `sudo cat /run/morecore-platform/owner` 确认运行版本。
+完整包中的 `MoreCore-OS-1.1.ipynb` 使用 `/home/xilinx/morecore/morecore-os-1_1_0-ac880-pro` 和对应清单摘要，适合保留多版安装的 PYNQ。运行包内部的 `MoreCore-OS.ipynb` 也指向对应版本目录。可在运行第一格前将环境变量 `MC_RELEASE_ROOT` 设为该版本目录的上级绝对路径。用 `mc.storage()` 查看存储信息。若不确定，先用 `sudo cat /run/morecore-platform/owner` 确认运行版本。
 
 首次下载和关机操作默认注释。`mc.memory()` 直接向运行中的 PL 查询扩展容量 `ram_mib`、连续池总量 `pool_mib` 和可用量 `free_kib`。示例会按连续池余量选择 416 阶或 256 阶。管理器的 `mc.compute()` 和 `mc.matrix(n=416, cores=26)` 调用上面的 C 程序。大块数据不经过 Python 或串口。
 
@@ -245,7 +246,7 @@ python3 -B matrixbench.py batches.csv
 
 若要强制校验 PL 到 PS 的硬件中断，在支持此中断的板型上增加 `--require-fabric`。`sudo bash platform.sh status` 会显示中断启用状态和已确认事件数。可用 `sudo env MC_PS_IRQ=off bash platform.sh start` 关闭这个方向的中断，验证定时查询回退。
 
-`--io` 仅在 `/persist` 确认挂载 `/dev/mcd0` 且有额外余量时创建 8 MiB 临时文件，打开后立即从目录取消链接，写入后执行 `fdatasync`，直接回读并校验。测试还会在 PS 私有地址临时监听一个 TCP 端口，由 PL 连接，双向传输各 8 MiB 并逐字核对。数据由两端的原生 `mcio` 程序处理，Python 只启动测试和读取结果。
+`--io` 分别在 `/persist` 和 `/` 校验直接读写。确认挂载和可用余量后创建 8 MiB 临时文件，打开后立即从目录取消链接，写入后执行 `fdatasync`，直接回读并校验。测试还会在 PS 私有地址临时监听一个 TCP 端口，由 PL 连接，双向传输各 8 MiB 并逐字核对。数据由两端的原生 `mcio` 程序处理，Python 只启动测试和读取结果。
 
 可在与 PL 直连同一局域网的电脑上用 PowerShell 7.4 以上版本测量 TCP 吞吐。先核对 PL 的主机密钥，确认 `ssh root@morecore.local` 可以用密钥登录。从解压目录运行 `./LanBench.ps1 -Repeat 7`，也可用 `-Board` 指定 PL 的 IPv4 地址。需要独立的密钥或主机列表时可传 `-IdentityFile` 和 `-KnownHostsFile`。SSH 只启动单次测试。PL 在该会话的本地 IPv4 地址监听一个临时端口，只接受来自同一客户端地址的连接，45 秒自动超时。每轮传输两次 8 MiB 合成数据，电脑核对 SHA-256，PL 逐字校验。计时不包含校验时间。普通 TCP 测试数据不加密，请仅在可信局域网运行。
 

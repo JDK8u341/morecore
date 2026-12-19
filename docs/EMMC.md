@@ -59,7 +59,9 @@ FAT 中已有 `BOOT.BIN`、`uEnv.txt`、`zImage` 和 `system.dtb`。ext4 中有 
 
 ## 用已有 eMMC 文件系统承载 PL
 
-前提是 ARM 已经独立于卡槽里的 SD 运行，并且系统能看到 eMMC。若 PYNQ 根文件系统本身在 eMMC，`/var/lib/morecore/pl-data.ext4` 默认就在那里，使用 `storage-info` 复核即可。在另一种配置下，PYNQ 可从独立设备运行，eMMC 的数据分区挂在 `/mnt/emmc`。首次迁移前要让旧镜像可用，例如通过事先备份或由外部读卡器接入的系统盘。PS 不可能通过同一个卡座同时读 SD、写 eMMC。
+前提是 ARM 已经独立于卡槽里的 SD 运行，并且系统能看到 eMMC。若 PYNQ 根文件系统本身在 eMMC，`/var/lib/morecore/pl-system.ext4` 默认就在那里，使用 `storage-info` 复核即可。在另一种配置下，PYNQ 可从独立设备运行，eMMC 的数据分区挂在 `/mnt/emmc`。首次迁移前要让旧镜像可用，例如通过事先备份或由外部读卡器接入的系统盘。PS 不可能通过同一个卡座同时读 SD、写 eMMC。
+
+下文命令用于 1.1。旧版镜像名为 `pl-data.ext4`。若旧版已选择 eMMC，先在原挂载位置执行[1.1 升级](QUICKSTART-1.1.md)，不要把旧镜像改名当作 1.1 盘。选择记录由两个版本共用，切换介质前应核实两版各自镜像的位置。
 
 **使用已有的可信 ext4 挂载点**。先检查备份、文件系统与位置。下面的示例假定旧 PL 数据在 ARM 系统盘的默认路径。若 PL 尚未启动，省略停止步骤。
 
@@ -73,7 +75,7 @@ sudo bash platform.sh fsck
 sudo bash platform.sh start
 ```
 
-- `emmc-copy` 只复制现有 PL 镜像。它校验设备类型、eMMC 启动区存在性、挂载根、文件系统和可用量，检查独占锁和 loop 挂载。目标是 `/mnt/emmc/morecore/pl-data.ext4`。源和副本都做只读 ext4 检查，副本经过同步和 SHA-256 回读验证。已有同名目标时拒绝覆盖。原文件保留。
+- `emmc-copy` 只复制现有 PL 镜像。它校验设备类型、eMMC 启动区存在性、挂载根、文件系统和可用量，检查独占锁和 loop 挂载。目标是 `/mnt/emmc/morecore/pl-system.ext4`。源和副本都做只读 ext4 检查，副本经过同步和 SHA-256 回读验证。已有同名目标时拒绝覆盖。原文件保留。
 - `emmc-use /mnt/emmc` 选择用户已经检查过的同名镜像。仅在明确要使用这份数据时操作。启动密钥信息随镜像保存，请控制备份访问权限。
 - 选择记录放在 ARM 的 `/var/lib/morecore/storage.json`。下次启动前必须先挂回同一个 ext4 文件系统。挂载丢失、介质不符、UUID 变化或路径被替换时，启动会失败，防止误写系统盘。
 - 停机后可运行 `sudo bash platform.sh storage-host` 切回保留的系统盘副本。切换不会合并两份数据。需要保留后续更改时，先离线备份当前镜像。

@@ -126,11 +126,17 @@ def check(large, io=False, require_fabric=False, console=0, rtc=False):
     require(0 < (256+remote)*1024-total < 32768, "Unexpected system memory size")
     if remote:
         require(re.search(r"start_pfn:\s+589824\b", mem), "MOVABLE must start at 0x90000000")
-    df = pl("mountpoint -q /root; mountpoint -q /persist; df -k / /tmp /dev/shm /persist")
-    for path, blocks in (("/",49152),("/tmp",32768),("/dev/shm",32768)):
+    df = pl("mountpoint -q /root; mountpoint -q /persist; "
+            "grep '^overlay / overlay rw,' /proc/mounts; "
+            "test \"$(stat -c %d /root)\" = \"$(stat -c %d /persist)\"; "
+            "df -k / /tmp /dev/shm /run /persist /root")
+    for path, blocks in (("/run",8192),("/tmp",32768),("/dev/shm",32768)):
         require(any(len(row.split())>=6 and row.split()[-1]==path and
                     row.split()[1]==str(blocks) for row in df.splitlines()), "bad df for "+path)
-    require("/dev/mcd0" in df, "Missing persistent disk")
+    sizes = {cols[-1]: int(cols[1]) for cols in map(str.split, df.splitlines())
+             if len(cols) == 6 and cols[1].isdigit() and cols[0] in ("overlay","/dev/mcd0")}
+    require(sizes.get("/", 0) == sizes.get("/persist") == sizes.get("/root") and sizes["/"] > 0,
+            "df must identify /, /persist and /root separately with shared capacity")
     subprocess.run(["ping","-c","3","-W","3","10.88.0.2"],check=True)
     if features&4:
         pl("ip -4 addr show eth0 | grep -w inet; cat /run/mcname.log")
@@ -154,6 +160,7 @@ def check(large, io=False, require_fabric=False, console=0, rtc=False):
     if io:
         pl("mcbuf latency")
         pl("mcio disk 8")
+        pl("mcio root 8")
         with subprocess.Popen([str(base/"board/platform/mcio"),"ps","8"],
                               stdout=subprocess.PIPE, universal_newlines=True) as server:
             try:

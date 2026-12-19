@@ -82,6 +82,12 @@ def main():
         change("compute", r"boot=[0-9a-f-]{36}", "boot=00000000-0000-4000-8000-000000000000",
                "unverified PL boot")
         change("group1", "FSCK PASS", "FSCK incomplete", "incomplete group")
+        if "ROOT PASS persistent=" in (work/"group1.log").read_text():
+            change("group1", r"^ROOT PASS .*$", "", "persistent and temporary roots")
+            change("group2", r"^ROOT PASS persistent=7", "ROOT PASS persistent=6",
+                   "persistent and temporary roots")
+            change("group3", r"^ROOT PASS (.*)volatile=3", r"ROOT PASS \1volatile=2",
+                   "persistent and temporary roots")
         change("group2", r"bitstream_sha256=[0-9a-f]{64}", "bitstream_sha256="+"0"*64, "wrong runtime")
         change("group3", r"public_key_sha256=[0-9a-f]{64}", "public_key_sha256="+"0"*64,
                "guest identity or clock")

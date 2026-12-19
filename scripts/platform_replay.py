@@ -55,7 +55,8 @@ def check_release(runtime):
 def compare(runtime, images, meta):
     with TemporaryDirectory() as directory:
         stage = Path(directory)
-        stage_software(stage, images, meta["harts"], meta["timebase"], meta["ram_mib"])
+        stage_software(stage, images, meta["harts"], meta["timebase"], meta["ram_mib"],
+                       meta.get("directory", "platform"))
         expected = set()
         for line in (runtime / "SHA256SUMS").read_text().splitlines():
             sha, path = line.split("  ", 1)

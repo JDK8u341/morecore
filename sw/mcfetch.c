@@ -3,12 +3,14 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <net/if.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/vfs.h>
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
@@ -160,9 +162,14 @@ int main(int argc, char **argv)
     }
     const char *medium = st.features & MC_F_SD ? "SD card" :
                          st.features & MC_F_EMMC ? "eMMC" : "Storage";
-    if (!statvfs("/persist",&disk) && !access("/persist/root",F_OK))
-        line(medium,"%llu MiB free on /persist",(unsigned long long)disk.f_bavail*disk.f_frsize/MC_MIB);
-    else line(medium,"offline");
+    struct statfs root;
+    if (!statvfs("/persist",&disk) && !access("/persist/root",F_OK)) {
+        int overlay = !statfs("/", &root) && (unsigned)root.f_type == OVERLAYFS_SUPER_MAGIC;
+        line("Root","%s",overlay ? "Persistent (OverlayFS)" : "Volatile");
+        line(medium,"%llu / %llu MiB free%s",(unsigned long long)disk.f_bavail*disk.f_frsize/MC_MIB,
+             (unsigned long long)disk.f_blocks*disk.f_frsize/MC_MIB,
+             overlay ? " (shared)" : " on /persist");
+    } else line("Root","Volatile (RAM)");
     char name[64] = "";
     read_field("/run/mcname.log","morecore.local ",name,sizeof(name));
     line("Network","%s%s",lan,!strcmp(name,lan) ? " / morecore.local" : "");

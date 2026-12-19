@@ -1,6 +1,6 @@
 #!/bin/sh
 /bin/busybox --install -s /bin
-export PATH=/bin:/sbin:/usr/bin
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
 export HOME=/root TERM=vt100
 umask 022
 mount -t proc proc /proc
@@ -15,6 +15,7 @@ chmod 0700 /root
 mount -o remount,size=48m rootfs / || echo 'Using kernel rootfs limit'
 mount -t tmpfs -o size=32m,mode=1777,nosuid,nodev tmpfs /tmp
 mount -t tmpfs -o size=32m,mode=1777,nosuid,nodev tmpfs /dev/shm
+mount -t tmpfs -o size=8m,mode=0755,nosuid,nodev tmpfs /run
 # Stock Linux uses an external bus driver. The tuned kernel includes it.
 # Load the optional time source before mounting or modifying storage.
 if [ -f /sbin/mc-i2c.ko ] && [ -r /proc/modules ]; then
@@ -34,8 +35,10 @@ if [ -x /bin/mcclock ]; then
 fi
 hostname morecore
 ip link set lo up
-if [ -x /sbin/mc-init ]; then
-    /sbin/mc-init || echo 'MoreCore platform incomplete. Console available.'
+if [ -x /sbin/mc-root ]; then
+    # Keep PID 1 on the RAM image. It can unmount the entire writable
+    # tree (including the shell and libraries) before releasing the disk.
+    exec /sbin/mc-root
 fi
 echo
 uname -a

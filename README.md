@@ -4,11 +4,13 @@
 
 在 AC880 Pro 的 XC7Z020 上，ARM 运行 PYNQ，PL 的 26 个物理 RV32IMAFD 核运行 MoreCore OS。两边独立调度进程。PS 管理位流、内存授权、SD 存储与网络出口。PL 可直接接受 SSH，也能在控制台关闭后继续运行。PYNQ Notebook 和 Python API 提供控制入口，计算与 I/O 路径由内核驱动、原生 C 服务和 RV32 工作线程完成。
 
-**[1.0 快速开始](docs/QUICKSTART-1.0.md) · [实板验收](docs/QUALIFICATION-1.0.md) · [安装和使用](docs/PLATFORM.md) · [开发和移植](docs/PORTING.md) · [原生 GCC](examples/board-build/README.md)**
+**[1.1 安装与迁移](docs/QUICKSTART-1.1.md) · [平台指南](docs/PLATFORM.md) · [开发和移植](docs/PORTING.md) · [原生 GCC](examples/board-build/README.md) · [1.1 实板验收](docs/QUALIFICATION-1.1.md) · [1.0 实板验收](docs/QUALIFICATION-1.0.md)**
 
-1.0.0 在挂载 SD 前从已同步的 [PS 取得时间](docs/CLOCK.md)，随后由 PL 自行计时。支持原版与定制 Linux 纯本地启动、按核地址翻译刷新和 [PL 原生矩阵库](docs/PORTING.md#pl-原生矩阵库)。在 PL 运行 `mcclock`、`mcgemm test` 和 `mcgemm 104 104 104 auto 1` 可检查时钟、矩形矩阵和自动选择线程数。配套的原生 C/C++ 开发包提供 PGO 和可选 MoreCore GCC 后端。
+1.1.0 带 PS 服务启动时使用**持久化根文件系统**。OverlayFS 读取内存里的基础系统，把修改和删除记录写进 SD 上的 ext4。应用可以直接安装到 `/usr/local`，系统配置和用户文件跨重启保留。`/tmp`、`/run` 和 `/dev/shm` 保持内存速度。首次升级使用 `storage-plan` 查看 PS 空间，正常停机后用 `storage-migrate` 复制旧盘。**1.0 和 1.1 各用一块盘，后续改动分开保存。**
 
-本地完整交付文件为 `release/MoreCore-OS-1.0.0-AC880-Pro.zip`，包含运行包、对应源码、两种原生开发包及源码、版本绑定的 PYNQ Notebook 和验收附件。发布目录不纳入 Git。仓库可直接查看[性能与分段计时](docs/hp26yz2-1.0.html)，或用 `python3 -B scripts/replay_100.py` 复算公开表格。[1.0 验收标准](docs/RELEASE-1.0.md)与[历史候选数据](docs/QUALIFICATION.md)另列。
+系统在挂载 SD 前从已同步的 [PS 取得时间](docs/CLOCK.md)，随后由 PL 自行计时。支持原版与定制 Linux 纯本地启动、按核地址翻译刷新和 [PL 原生矩阵库](docs/PORTING.md#pl-原生矩阵库)。在 PL 运行 `mcclock`、`mcgemm test` 和 `mcgemm 104 104 104 auto 1` 可检查时钟、矩形矩阵和自动选择线程数。配套的原生 C/C++ 开发包提供 PGO 和可选 MoreCore GCC 后端。
+
+本地完整交付文件为 `release/MoreCore-OS-1.1.0-AC880-Pro.zip`，包含运行包、对应源码、两种原生开发包及源码、版本绑定的 PYNQ Notebook 和实测记录。发布目录不纳入 Git。历史 1.0 版可查看[性能与分段计时](docs/hp26yz2-1.0.html)，或用 `python3 -B scripts/replay_100.py` 复算公开表格。[1.0 验收标准](docs/RELEASE-1.0.md)与[历史候选数据](docs/QUALIFICATION.md)另列。
 
 <details>
 <summary>0.1.0 历史配置和性能</summary>
@@ -39,7 +41,7 @@ mcbuf status
 在 ARM 上通过版本目录或对应版本的 PYNQ Notebook 管理系统。以下命令查看运行状态，并用 13 核和 26 核分别计算 416 阶方阵。ARM 会逐项校验两次计算结果。
 
 ```sh
-cd ~/morecore/morecore-os-1_0_0-ac880-pro
+cd ~/morecore/morecore-os-1_1_0-ac880-pro
 sudo bash platform.sh status
 sudo ./board/platform/mcmatrix 416 13 team
 sudo ./board/platform/mcmatrix 416 26 team

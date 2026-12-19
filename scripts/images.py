@@ -42,7 +42,14 @@ if platform or upstream:
                  f"file /etc/os-release {root}/sw/os-release 0644 0 0",
                  f"file /sbin/mc-poweroff {root}/sw/mc-poweroff 0755 0 0"]
 if attached:
-    manifest += ["dir /persist 0755 0 0", "dir /var/run 0755 0 0",
+    manifest += ["dir /persist 0755 0 0", "dir /sysroot 0755 0 0",
+                 "dir /home 0755 0 0", "dir /opt 0755 0 0", "dir /var/lib 0755 0 0",
+                 "dir /var/log 0755 0 0", "dir /var/cache 0755 0 0", "dir /var/tmp 1777 0 0",
+                 "dir /lib 0755 0 0", "dir /srv 0755 0 0", "dir /usr/sbin 0755 0 0",
+                 "dir /usr/share 0755 0 0", "dir /usr/local 0755 0 0",
+                 "dir /usr/local/bin 0755 0 0", "dir /usr/local/lib 0755 0 0",
+                 "dir /usr/local/sbin 0755 0 0", "dir /usr/local/share 0755 0 0",
+                 "slink /var/run /run 0777 0 0",
                  f"file /bin/dropbearmulti {images}/dropbearmulti 0755 0 0",
                  f"file /bin/mcworker {images}/mcworker 0755 0 0",
                  f"file /bin/mcbuf {images}/mcbuf 0755 0 0"]
@@ -52,7 +59,7 @@ if attached:
     manifest += [f"slink /bin/{p} dropbearmulti 0777 0 0"
                  for p in ("dropbear", "dropbearkey", "scp")]
     manifest += [f"file /sbin/{p} {root}/sw/{p} 0755 0 0"
-                 for p in ("mc-init", "mc-dhcp")]
+                 for p in ("mc-root", "mc-init", "mc-dhcp")]
 if upstream:
     images = images / "upstream"
     manifest.append(f"file /sbin/mc-i2c.ko {images}/mc_i2c.ko 0400 0 0")

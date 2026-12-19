@@ -28,6 +28,7 @@ def check_guest(mc):
                    "test ! -e /run/mc-unsynced; grep '^VERSION_ID=' /etc/os-release; "
                    "test \"$(cat /sys/devices/system/cpu/online)\" = 0-25; "
                    "mountpoint -q /root; mountpoint -q /persist; "
+                   "grep -q '^overlay / overlay rw,' /proc/mounts; "
                    "test -s /run/mcname.ip; test -s /run/dropbear.pid; "
                    "cat /proc/sys/kernel/random/boot_id; sha256sum /run/ssh/host.pub; "
                    "cat /run/mcname.ip; awk '/^MemAvailable:/{print $2}' /proc/meminfo; "
@@ -69,21 +70,28 @@ def cycle_group(mc, group, stop_file=None):
     pause_if_requested(stop_file, stage, 0)
     boot, key = check_guest(mc)
     boots = {boot}
-    path = "/persist/.mc-reboot-" + secrets.token_hex(12)
+    leaf = ".mc-reboot-" + secrets.token_hex(12)
+    path = "/persist/" + leaf
+    dirs = "/ /etc /usr/local/bin /home /opt /var/lib /root"
+    volatile = "/run /tmp /dev/shm"
     response = mc.run(f"set -e; umask 077; set -C; "
                       f"dd if=/dev/urandom bs=4096 count=64 status=none >{path}; "
-                      f"test \"$(wc -c <{path})\" = 262144; sync; sha256sum {path}")
+                      f"test \"$(wc -c <{path})\" = 262144; "
+                      f"for d in {dirs}; do echo {leaf} >$d/{leaf}; done; "
+                      f"sync; sha256sum {path}")
     sha = response.split()[0]
     require(re.fullmatch(r"[a-f0-9]{64}", sha), "missing initial digest")
     print(f"START group={group} sha256={sha} sample={path}", flush=True)
 
     def cleanup():
-        mc.run(f"rm -f {path} && sync")
+        mc.run(f"rm -f {path} && for d in {dirs} {volatile}; do "
+               f"rm -f $d/{leaf} || exit 1; done && sync")
 
     for n in range(1, 6):
         pause_if_requested(stop_file, stage, n-1, cleanup)
         begin = time.monotonic()
-        mc.run("set -e; awk '$2 ~ /:0016$/ && $4 == \"01\" {exit 1}' /proc/net/tcp; "
+        mc.run("set -e; set -C; awk '$2 ~ /:0016$/ && $4 == \"01\" {exit 1}' /proc/net/tcp; "
+               f"for d in {volatile}; do echo {n} >$d/{leaf}; done; "
                f"echo '{sha}  {path}' | sha256sum -c -; sync")
         pause_if_requested(stop_file, stage, n-1, cleanup)
         print(f"STOP group={group} round={n} utc={int(time.time())}", flush=True)
@@ -100,8 +108,11 @@ def cycle_group(mc, group, stop_file=None):
         boot, actual = check_guest(mc)
         require(boot not in boots and actual == key, "boot ID repeated or host key changed")
         boots.add(boot)
-        rc = mc.run(f"echo '{sha}  {path}' | sha256sum -c -")
+        rc = mc.run(f"set -e; for d in {dirs}; do grep -qxF {leaf} $d/{leaf}; done; "
+                    f"for d in {volatile}; do test ! -e $d/{leaf}; done; "
+                    f"echo '{sha}  {path}' | sha256sum -c -")
         require(rc.strip() == path + ": OK", "persistent sample changed")
+        print("ROOT PASS persistent=7 volatile=3", flush=True)
         print(f"RESTART PASS group={group} round={n} boot={boot} sha256={sha} "
               f"elapsed_ms={int(1000*(time.monotonic()-begin))}", flush=True)
     cleanup()

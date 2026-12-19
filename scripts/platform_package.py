@@ -94,7 +94,7 @@ def stage_upstream(images, src, n, hz, board, progs, sizes):
     config = (src / "linux-upstream.config").read_text().splitlines()
     for field in ("SMP", "MMU", "MODULES", "32BIT", "FPU", "NO_HZ_IDLE", "IP_MULTICAST",
                   "I2C_ALGOBIT", "RTC_INTF_DEV", "RTC_DRV_PCF8563",
-                  "EXT4_FS", "PROC_PAGE_MONITOR", "HVC_RISCV_SBI"):
+                  "EXT4_FS", "OVERLAY_FS", "TMPFS_XATTR", "PROC_PAGE_MONITOR", "HVC_RISCV_SBI"):
         require(f"CONFIG_{field}=y" in config, f"upstream Linux lacks {field}")
     require('CONFIG_LOCALVERSION=""' in config and "CONFIG_HZ=100" in config and
             "CONFIG_MODULE_UNLOAD=y" not in config and "CONFIG_RISCV_ISA_C=y" not in config and
@@ -120,7 +120,7 @@ def stage_upstream(images, src, n, hz, board, progs, sizes):
                  "bin/hwclock", "bin/mcgemm", "bin/smpcheck", "bin/fpcheck",
                  "bin/vmcheck", "sbin/mc-poweroff", "etc/morecore-epoch", "init"):
         require(standalone[prog] == progs[prog], "standalone " + prog)
-    for prog in ("sbin/mc-init", "sbin/mc_platform.ko", "bin/mcworker", "bin/dropbearmulti"):
+    for prog in ("sbin/mc-init", "sbin/mc-root", "sbin/mc_platform.ko", "bin/mcworker", "bin/dropbearmulti"):
         require(prog not in standalone, "standalone includes PS driver or service")
     module = (src / "mc_platform.ko").read_bytes()
     require(module[:6] == b"\x7fELF\x01\x01" and struct.unpack_from("<H", module, 18)[0] == 243 and
@@ -136,13 +136,13 @@ def stage_upstream(images, src, n, hz, board, progs, sizes):
     stage_trees(out / "hp0", src / "hp0", n, board, sizes, upstream=True)
 
 
-def stage_software(dst, src, n, hz, sizes=ram_sizes):
+def stage_software(dst, src, n, hz, sizes=ram_sizes, directory="platform"):
     verify_build(src)
     validate(src, n, hz)
     shutil.copyfile(src / "os-build.json", dst / "os-build.json")
     board = read_board()
     (dst / "board.conf").write_text("".join(f"{k}={v}\n" for k, v in board.items()))
-    write_notebook(dst / "MoreCore-OS.ipynb")
+    write_notebook(dst / "MoreCore-OS.ipynb", directory=directory)
     images = dst / "images"
     images.mkdir()
     progs = dict(binaries(src / "initramfs.cpio.gz"))
@@ -155,14 +155,14 @@ def stage_software(dst, src, n, hz, sizes=ram_sizes):
     epoch = progs["etc/morecore-epoch"].strip()
     require(epoch.isdigit() and int(epoch) < (1 << 31), "invalid image timestamp")
     require(progs["etc/os-release"] == (root / "sw/os-release").read_bytes(), "OS identity")
-    for prog in ("init", "mc-init", "mc-dhcp", "mc-poweroff"):
+    for prog in ("init", "mc-init", "mc-root", "mc-dhcp", "mc-poweroff"):
         name = prog if prog == "init" else "sbin/" + prog
         require(progs[name] == (root / "sw" / prog).read_bytes(), name)
     require("# CONFIG_FEATURE_SKIP_ROOTFS is not set" in (src / "busybox.config").read_text(),
             "rootfs must be visible to df")
     for version in ("linux32-25.config", "linux32.config"):
         config = (src / version).read_text().splitlines()
-        for field in ("FUTEX", "TMPFS", "EXT4_FS", "INET", "IP_MULTICAST", "PROC_PAGE_MONITOR",
+        for field in ("FUTEX", "TMPFS", "TMPFS_XATTR", "OVERLAY_FS", "EXT4_FS", "INET", "IP_MULTICAST", "PROC_PAGE_MONITOR",
                       "I2C_ALGOBIT", "RTC_INTF_DEV", "RTC_DRV_PCF8563"):
             require(f"CONFIG_{field}=y" in config, f"missing {field} in {version}")
     stage_trees(images, src, n, board, sizes)
@@ -198,7 +198,8 @@ def stage_software(dst, src, n, hz, sizes=ram_sizes):
                  "examples/board-build/pl-series.sh", "examples/board-build/README.md",
                  "sw/mcmem.c", "sw/rv32m.c", "sw/ptecheck.c", "sw/mcio.c", "sw/mcfetch.c", "sw/mc_logo.h", "sw/os-release", "assets/morecore-os.svg",
                  "docs/PLATFORM.md", "docs/EMMC.md", "docs/PORTING.md", "docs/OS-RESULTS.md", "docs/BUILD.md",
-                 "docs/CLOCK.md", "docs/RELEASE-1.0.md", "docs/QUALIFICATION.md",
+                 "docs/CLOCK.md", "docs/QUICKSTART-1.1.md", "docs/QUALIFICATION-1.1.md",
+                 "docs/RELEASE-1.0.md", "docs/QUALIFICATION.md",
                  "docs/measurements/hp26yz2-short.csv", "docs/hp26yz2-short.html",
                  "docs/measurements/hp26yz2-native.csv",
                  "docs/measurements/hp26yz2/os-workers.csv", "docs/measurements/hp26yz2/os-trials.csv",
@@ -225,11 +226,11 @@ def stage_software(dst, src, n, hz, sizes=ram_sizes):
     shutil.copyfile(root / worker, dst / worker)
     (dst / "README.md").write_text(
         f"# MoreCore OS {os_version()}\n\n![MoreCore OS](assets/morecore-os.svg)\n\n"
-        "请先阅读[安装、管理与安全停止](docs/PLATFORM.md)。"
+        "请先阅读[安装与旧盘迁移](docs/QUICKSTART-1.1.md)和[管理与安全停止](docs/PLATFORM.md)。"
         "硬件和软件版本见 implementation.json。\n\n"
         "在 ARM 上执行 `bash platform.sh verify` 验证已解压的包。"
-        "首次安装需要用户自己的 Ed25519 公钥。\n\n"
-        "[1.0 验收流程](docs/RELEASE-1.0.md) · [候选版实测](docs/QUALIFICATION.md) · "
+        "首次安装需要用户自己的 Ed25519 公钥。升级请保留原公钥和旧盘，离线完成迁移。\n\n"
+        "[1.1 存储与整机复核](docs/QUALIFICATION-1.1.md) · [历史候选版实测](docs/QUALIFICATION.md) · "
         "[0.1.0 实板结果](docs/OS-RESULTS.md) · [开发和移植](docs/PORTING.md)\n\n"
         "重建和离线复测请使用同版本的 src-*.zip 源码包。\n", encoding="utf-8")
     shutil.copyfile(src / "dropbear.LICENSE", dst / "dropbear.LICENSE")
@@ -288,7 +289,8 @@ def main():
                 else "default",
                 skew_tick="skew_tick=1" in args25,
                 defaults=dict(pool_mib=int(board["POOL_MIB"]), ram_mib=int(board["RAM_MIB"])),
-                event_irq="event_sync" in bridge.read_text(), fabric_irq=fabric.exists())
+                event_irq="event_sync" in bridge.read_text(), fabric_irq=fabric.exists(),
+                directory=name, rootfs="overlay", storage_image="pl-system.ext4")
     release = root / "release"
     release.mkdir(exist_ok=True)
     dest = release / name
@@ -296,7 +298,7 @@ def main():
     require(not dest.exists() and not archive.exists(), "choose a new release name")
     with TemporaryDirectory(dir=release) as staging:
         tmp = Path(staging)
-        stage_software(tmp, args.images, n, hz, sizes)
+        stage_software(tmp, args.images, n, hz, sizes, name)
         shutil.copyfile(bit, tmp / "morecore.bit")
         (tmp / "source-inputs.json").write_text(json.dumps(source_inputs(), indent=2) + "\n")
         (tmp / "implementation.json").write_text(json.dumps(info, indent=2) + "\n")

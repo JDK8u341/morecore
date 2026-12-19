@@ -142,9 +142,11 @@ def accept(runtime, logs, kit=None, statuses=(), csv_path=None):
         require(len(cmd) == len(batch)+1 and len(set(cmd)) == 1 and
                 {"console=hvc0", "kernelcore=252M", "mc_local_first"} <= set(cmd[0].split()),
                 "wrong or inconsistent kernel command line")
-        filesystems = [s.split() for s in lines[begin:] if s.startswith(("tmpfs ", "/dev/mcd0 "))]
-        require(len(filesystems) == len(batch)+1 and all(len(f) >= 6 and f[:2] == filesystems[0][:2]
-                                                        for f in filesystems),
+        filesystems = [s.split() for s in lines[begin:] if s.startswith(("tmpfs ", "/dev/mcd0 ", "overlay "))]
+        require(len(filesystems) == len(batch)+1 and all(
+            len(f) >= 6 and f[1].isdecimal() and int(f[1]) > 0 and f[:2] == filesystems[0][:2] and
+            (f[0] != "overlay" or (f[-1] == "/" and meta.get("rootfs") == "overlay"))
+            for f in filesystems),
                 "filesystem changed")
         totals = [int(k) for k in re.findall(r"^MemTotal:\s+(\d+) kB$", "\n".join(lines[begin:]), re.M)]
         require(len(totals) == len(batch) and len(set(totals)) == 1 and 700*1024 < totals[0] <= 768*1024,

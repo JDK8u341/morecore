@@ -4,7 +4,7 @@
 
 ## 在 PL 上使用
 
-1.0 配套包提供 `-pgo` 和 `-tune` 两个版本。日常开发优先选 PGO。需要 `-mtune=morecore` 时使用 tune。先核对发布包和工具链摘要，再将对应的压缩包复制到 PL 的 `/persist/`，将同一版的 `examples/board-build/install-kit.sh` 复制到 `/tmp/`。安装前至少保留 224 MiB 空闲空间。脚本会拒绝已有安装，成功后可以自行移走压缩包释放空间。
+1.1 沿用 1.0 的 `-pgo` 和 `-tune` 两套原生工具。日常开发优先选 PGO。需要 `-mtune=morecore` 时选 tune。先核对发布包和工具链摘要，再将对应的压缩包复制到 PL 的 `/persist/`，将同一版的 `examples/board-build/install-kit.sh` 复制到 `/tmp/`。安装前至少保留 224 MiB 空闲空间。脚本会拒绝已有安装，成功后可以自行移走压缩包释放空间。从 1.0 迁移后已有的编译器可照常使用。
 
 ```sh
 kit=/persist/morecore-native-cxx-14.3.0-pgo
@@ -56,7 +56,9 @@ pl-lua.sh "$kit" 4 O2 order cold /tmp/second/lua-5.4.8/src
 sh pl-series.sh "$kit" lua-5.4.8.tar.gz /tmp/lua-results 3 3 order > series.log
 ```
 
-在包含验收脚本的源码目录内运行 `python3 scripts/pl_build_results.py series.log`。该工具逐轮核对哈希、命令数量、串行编辑和运行结果，再分别输出全量、修改和无改动耗时的中位数。单轮结果可用于筛选配置，1.0 验收还需核对同一实板、位流、内核及其他条件。
+在包含验收脚本的源码目录内运行 `python3 scripts/pl_build_results.py series.log`。该工具逐轮核对哈希、命令数量、串行编辑和运行结果，再分别输出全量、修改和无改动耗时的中位数。单轮结果可用于筛选配置，正式验收还需核对同一实板、位流、内核及其他条件。
+
+1.1 可直接在持久根目录下构建。将上例的 `/tmp/lua-results` 换成未创建的 `/opt/lua-results`，将 `kit` 指向 `/persist/morecore-native-cxx-14.3.0-pgo`。工作副本、目标文件和日志会随重启保留。验收脚本区分 `overlay`、`/dev/mcd0` 和 `tmpfs`，不要把不同文件系统的结果混合求中位数。
 
 需要把三轮分开进行时，用 `sh pl-series.sh "$kit" "$src" "$dest" 3 1 order` 每次运行一轮，分别保存三个日志，使用相同的工具、工作文件系统、核数和内存设置。每轮使用未创建过的 `dest`。每次启动都在 PYNQ 保存一次 `shortcheck.py --status` 的输出。若三轮共用一次启动，在工作站运行 `python3 -B scripts/pl_build_results.py --accept "$runtime" --kit "$native" --status boot.log first.log second.log third.log`，其中 `runtime` 和 `native` 分别指向解压后的系统包和原生开发包。多次启动时逐一追加 `--status` 和对应的文件名。工作站会核对五个工具的摘要、唯一运行编号、时钟、调度开关、内存与文件系统。中途退出只需重跑未完成的那一轮。
 

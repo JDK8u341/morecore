@@ -11,9 +11,13 @@ import re
 import stat
 import subprocess
 import tempfile
+import time
 
 BASE = Path("/var/lib/morecore")
-IMAGE = "pl-data.ext4"
+LEGACY = "pl-data.ext4"
+IMAGE = "pl-system.ext4"
+LABEL = "morecore11"
+LAYOUT = "MoreCore overlay 1\n"
 SELECTOR = "storage.json"
 SYS = Path("/sys/dev/block")
 MIB = 1 << 20
@@ -96,7 +100,7 @@ def lan_address(parent, base=BASE):
     return address
 
 
-def selected(base=BASE):
+def selected(base=BASE, provisioning=False):
     flag = base / SELECTOR
     if not os.path.lexists(flag):
         return base / IMAGE
@@ -108,9 +112,11 @@ def selected(base=BASE):
     folder = mount / "morecore"
     owned(folder, True)
     disk = folder / IMAGE
-    owned(disk)
-    require(disk.stat().st_dev == folder.stat().st_dev == mount.stat().st_dev,
+    require(folder.stat().st_dev == mount.stat().st_dev,
             "Unexpected nested mount in eMMC path")
+    if not provisioning or os.path.lexists(disk):
+        owned(disk)
+        require(disk.stat().st_dev == folder.stat().st_dev, "Mount on eMMC image")
     return disk
 
 
@@ -122,11 +128,171 @@ def checksum(fp):
     return digest.digest()
 
 
-def checked(path):
+def image_file(path):
+    """Only inspect metadata. Safe even when the PL owns the image."""
+    owned(path.parent, True)
+    owned(path)
+    st = path.stat()
+    require(st.st_nlink == 1 and st.st_dev == path.parent.stat().st_dev and
+            64*MIB <= st.st_size <= 16384*MIB and st.st_size % MIB == 0,
+            f"Expected a dedicated 64..16384 MiB disk image: {path}")
+    return st
+
+
+def volume(path, label=LABEL):
+    """Offline identity check, without modifying a possibly dirty journal."""
+    image_file(path)
     require(not read("losetup", "-j", path), f"Image is in use as a loop device: {path}")
-    require(read("blkid", "-p", "-s", "TYPE", "-o", "value", path) == "ext4",
-            "Expected a private ext4 image")
+    require(read("blkid", "-p", "-s", "TYPE", "-o", "value", path) == "ext4" and
+            read("blkid", "-p", "-s", "LABEL", "-o", "value", path) == label,
+            f"Expected an ext4 image labelled {label}. Left untouched.")
+
+
+def checked(path, label=LABEL):
+    volume(path, label)
     subprocess.run(["e2fsck", "-fn", path], check=True)
+
+
+def headroom(folder):
+    fs = os.statvfs(folder)
+    free = fs.f_bavail * fs.f_frsize // MIB
+    reserve = max(3072, (fs.f_blocks * fs.f_frsize + 5*MIB-1) // (5*MIB))
+    return free, reserve
+
+
+def capacity(folder, requested, original=0):
+    """Do not count root-reserved blocks or reclaim the old image in the plan."""
+    free, reserve = headroom(folder)
+    budget = free - reserve - 64  # temporary metadata and concurrent PS writes
+    if requested == "auto":
+        size = min(4096, budget // 512 * 512)
+        if size < original:
+            size = original
+        if not size and budget >= 64:
+            size = min(512, budget // 64 * 64)
+    else:
+        require(re.fullmatch(r"[1-9][0-9]{1,4}", requested), "Use auto or an integer MiB size")
+        size = int(requested)
+    require(budget >= 64, f"PS free {free} MiB; cannot keep {reserve} MiB + 64 MiB margin")
+    require(64 <= size <= 16384 and size >= original,
+            f"Use 64..16384 MiB; never shrink the {original} MiB source")
+    require(size <= budget, f"PS free {free} MiB; need {size} + {reserve} reserved + 64 MiB")
+    return size, free, reserve
+
+
+def plan(target, requested, migrate):
+    folder = target.parent
+    owned(folder, True)
+    source = folder / LEGACY
+    original = 0
+    if migrate:
+        original = image_file(source).st_size // MIB
+    else:
+        require(not os.path.lexists(source), "Existing 1.0 disk. Use storage-migrate, not setup.")
+    require(not os.path.lexists(target), f"{target} already exists. Refusing to replace it.")
+    size, free, reserve = capacity(folder, requested, original)
+    print(f"PS free {free} MiB, keep {reserve} MiB + 64 MiB margin. "
+          f"Keep old {original} MiB, allocate {size} MiB, estimated free {free-size} MiB.",
+          flush=True)
+    return size, reserve
+
+
+def layout(root, migrate):
+    # A separate subtree keeps the live upper/work directories out of /persist.
+    # Only run on a fresh staging directory or on the unpublished copy.
+    if migrate:
+        for name in ("root", "etc", "etc/dropbear"):
+            path = root / name
+            if os.path.lexists(path):
+                owned(path, True)
+        # Snapshot the list before creating the destination. Even an old
+        # /persist/data or /persist/upper keeps its original name and inode.
+        entries = list(root.iterdir())
+        data = Path(tempfile.mkdtemp(prefix=".import-", dir=root))
+        for entry in entries:
+            entry.rename(data / entry.name)
+        data.rename(root / "data")
+        (root / "lost+found").mkdir(mode=0o700)
+    else:
+        (root / "data").mkdir()
+    (root / "data").chmod(0o755)
+    for name in ("upper", "work"):
+        (root / name).mkdir(mode=0o700)
+    (root / "layout").write_text(LAYOUT, encoding="ascii")
+    sync_dir(root / "data")
+    sync_dir(root)
+
+
+def import_layout(path):
+    require(os.geteuid() == 0 and not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"),
+            "Migration requires a private mount namespace")
+    with tempfile.TemporaryDirectory(prefix="mc-import-", dir="/run") as work:
+        subprocess.run(["mount", "-t", "ext4", "-o", "loop,nodev,nosuid,noexec,noatime",
+                        path, work], check=True)
+        try:
+            layout(Path(work), True)
+        finally:
+            subprocess.run(["umount", work], check=True)
+    # mount -o loop requests kernel autoclear. umount can return just before
+    # the last reference goes away. Never forcibly detach a loop device.
+    deadline = time.monotonic() + 5
+    while read("losetup", "-j", path):
+        require(time.monotonic() < deadline, "Staging loop device is still busy")
+        time.sleep(0.1)
+
+
+def prepare(target, requested, migrate=False):
+    """Create 1.1 storage without ever writing to or mounting the 1.0 disk."""
+    size, reserve = plan(target, requested, migrate)
+    folder = target.parent
+    source = folder / LEGACY
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=".mc-stage-") as new:
+        path = Path(new.name)
+        fd = new.fileno()
+        if migrate:
+            with source.open("rb") as old:
+                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                checked(source, "morecore")
+                before = os.fstat(old.fileno())
+                require(before.st_size <= size*MIB, "Legacy size changed")
+                os.posix_fallocate(fd, 0, before.st_size)
+                digest = hashlib.sha256()
+                for block in iter(lambda: old.read(MIB), b""):
+                    digest.update(block)
+                    new.write(block)
+                new.flush()
+                os.fsync(fd)
+                after = source.stat()
+                require((before.st_ino, before.st_size, before.st_mtime_ns) ==
+                        (after.st_ino, after.st_size, after.st_mtime_ns) and
+                        new.tell() == before.st_size and checksum(new) == digest.digest(),
+                        "Legacy disk changed or copy did not verify")
+                print("Verified 1.0 clone before resize", digest.hexdigest(), flush=True)
+            # Run repair/resize tools only on the new, verified copy.
+            subprocess.run(["e2fsck", "-fp", path], check=True)
+            subprocess.run(["tune2fs", "-L", LABEL, "-U", "random", path], check=True)
+            if before.st_size != size*MIB:
+                os.posix_fallocate(fd, 0, size*MIB)
+                subprocess.run(["resize2fs", path, f"{size}M"], check=True)
+            import_layout(path)
+            final = source.stat()
+            require((before.st_ino, before.st_size, before.st_mtime_ns) ==
+                    (final.st_ino, final.st_size, final.st_mtime_ns), "Legacy disk changed")
+        else:
+            os.posix_fallocate(fd, 0, size*MIB)
+            with tempfile.TemporaryDirectory(dir=folder, prefix=".mc-seed-") as seed:
+                layout(Path(seed), False)
+                subprocess.run(["mkfs.ext4", "-q", "-F", "-b", "4096", "-m", "0", "-E",
+                                "nodiscard,lazy_itable_init=0,lazy_journal_init=0",
+                                "-d", seed, "-L", LABEL, path], check=True)
+        require(path.stat().st_size == size*MIB, "Wrong final disk length")
+        os.posix_fallocate(fd, 0, size*MIB)
+        os.fsync(fd)
+        checked(path)
+        require(headroom(folder)[0] >= reserve, "PS headroom changed; aborting")
+        os.link(path, target)  # atomic publication, never replaces an existing path
+    sync_dir(folder)
+    print(f"Created {target} ({size} MiB). Keep the original disk for rollback.")
 
 
 def copy_image(source, target):
@@ -137,7 +303,6 @@ def copy_image(source, target):
         fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
         checked(source)
         before = os.fstat(old.fileno())
-        require(before.st_size > 0 and before.st_size % 512 == 0, "Invalid source size")
         space = os.statvfs(target.parent)
         require(space.f_bavail * space.f_frsize >= before.st_size + 256 * MIB,
                 "Insufficient eMMC space including 256 MiB headroom")
@@ -207,6 +372,7 @@ def host(base=BASE):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", choices=("path", "kind", "lan-address", "storage-info",
+                                        "storage", "storage-plan", "storage-migrate", "storage-check",
                                         "emmc-copy", "emmc-use", "storage-host"))
     cli.add_argument("argument", nargs="?")
     args = cli.parse_args()
@@ -215,21 +381,53 @@ def main():
         print(lan_address(args.argument))
         return
     if args.action in ("path", "kind", "storage-info"):
-        path = selected()
+        path = selected(provisioning=args.action == "storage-info")
         if args.action == "path":
             print(path)
             return
         if args.action == "kind":
             print(backing(path)[1])
             return
-        for label, fs_path in (("ARM root", Path("/")), ("PL image", path if path.is_file() else Path("/var/lib"))):
+        folder = path.parent if path.parent.exists() else BASE.parent
+        for label, fs_path in (("ARM root", Path("/")), ("PL image", path if path.is_file() else folder)):
             dev, kind, fs, _, _ = backing(fs_path)
             print(label, kind, (SYS/dev).resolve().name, fs)
         print(path, path.stat().st_size // MIB if path.is_file() else 0, "MiB")
+        free, reserve = headroom(folder)
+        print(f"PS free {free} MiB on image filesystem, provisioning reserve {reserve} MiB")
+        legacy = path.parent / LEGACY
+        if legacy.is_file():
+            print("Separate 1.0 image", legacy, legacy.stat().st_size // MIB, "MiB")
+        return
+    if args.action == "storage-plan":
+        path = selected(provisioning=True)
+        if os.path.lexists(path):
+            size = image_file(path).st_size // MIB
+            free, reserve = headroom(path.parent)
+            print(f"Existing 1.1 path {path}, {size} MiB. PS free {free} MiB, "
+                  f"reserve {reserve} MiB. No change planned. Use storage-info for details.")
+        elif not path.parent.exists():
+            size, free, reserve = capacity(path.parent.parent, args.argument or "auto")
+            print(f"PS free {free} MiB, keep {reserve} MiB + 64 MiB margin. Allocate {size} MiB.")
+        else:
+            plan(path, args.argument or "auto", os.path.lexists(path.parent / LEGACY))
         return
     require(not Path("/run/morecore-platform").exists() and not Path("/sys/module/mcps").exists(),
             "Stop PL before changing storage")
-    if args.action == "storage-host":
+    if args.action == "storage-check":
+        path = selected()
+        image_file(path)
+        with path.open("rb") as fp:
+            fcntl.flock(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            volume(path)
+    elif args.action in ("storage", "storage-migrate"):
+        path = selected(provisioning=True)
+        if args.action == "storage" and os.path.lexists(path):
+            volume(path)
+            print("Preserving", path, path.stat().st_size // MIB, "MiB")
+        else:
+            prepare(path, args.argument or "auto", args.action == "storage-migrate")
+    elif args.action == "storage-host":
         host()
     else:
         require(args.argument, "Supply the existing eMMC mount point")

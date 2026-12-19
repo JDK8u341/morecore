@@ -16,7 +16,7 @@ mkdir "$work/obj" "$work/ext"
 sed 's/^CONFIG_NO_HZ_FULL=y$/CONFIG_NO_HZ_IDLE=y/' "$MC/sw/mc_defconfig" > "$work/config"
 cat "$MC/sw/rtc_defconfig" >>"$work/config"
 printf '%s\n' CONFIG_MODULES=y CONFIG_IP_MULTICAST=y CONFIG_PROC_PAGE_MONITOR=y \
-    CONFIG_PROC_SYSCTL=y >>"$work/config"
+    CONFIG_PROC_SYSCTL=y CONFIG_OVERLAY_FS=y >>"$work/config"
 make -C "$work/$dir" O="$work/obj" KCONFIG_ALLCONFIG="$work/config" allnoconfig
 make -C "$work/$dir" O="$work/obj" -j"$J" Image modules
 cp "$MC/sw/mc_platform."{h,c} "$MC/sw/mc_i2c.c" "$work/ext/"

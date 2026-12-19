@@ -38,7 +38,15 @@ foreach ($Row in $Rows) {
     $Seen[$Name] = $true
     Write-Output "OK  $Name"
 }
-# There are 22 payload files in the portable 1.0.0 kit. Also detect
-# truncation of the listing if its remaining rows happen to be valid.
-if ($Seen.Count -ne 22) { throw 'Incomplete or unexpected 1.0.0 file list' }
+# Detect a truncated manifest even when its remaining rows are valid.
+if ($Seen.ContainsKey('morecore-os-1_1_0-ac880-pro.zip')) {
+    if ($Seen.Count -ne 20 -or
+        -not $Seen.ContainsKey('src-morecore-os-1_1_0-ac880-pro.zip') -or
+        -not $Seen.ContainsKey('MoreCore-OS-1.1.ipynb') -or
+        -not $Seen.ContainsKey('measurements.json')) {
+        throw 'Incomplete or unexpected 1.1.0 file list'
+    }
+} elseif ($Seen.Count -ne 22 -or -not $Seen.ContainsKey('morecore-os-1_0_0-ac880-pro.zip')) {
+    throw 'Incomplete or unknown MoreCore OS file list'
+}
 Write-Output "Verified $($Seen.Count) files"

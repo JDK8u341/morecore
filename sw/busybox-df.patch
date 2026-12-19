@@ -1,0 +1,55 @@
+--- a/coreutils/df.c
++++ b/coreutils/df.c
+@@ -109,6 +109,43 @@
+ }
+ #endif
+ 
++/* A bind mount shares its dev_t with the original mount. Overlay files
++ * may instead report the dev_t of a hidden lower or upper filesystem.
++ * For ordinary paths use the deepest visible ancestor in the mount table.
++ * Keep device arguments and other applets on their existing lookup path.
++ */
++static struct mntent *df_mount_point(const char *name)
++{
++	struct stat st;
++	struct mntent *me;
++	FILE *fp;
++	char *path;
++	size_t best = 0;
++
++	if (stat(name, &st) != 0 || S_ISBLK(st.st_mode) || S_ISCHR(st.st_mode))
++		return find_mount_point(name, 1);
++	path = xmalloc_realpath(name);
++	if (!path)
++		return find_mount_point(name, 1);
++	fp = setmntent(bb_path_mtab_file, "r");
++	if (fp) {
++		while ((me = getmntent(fp)) != NULL) {
++			size_t n = strlen(me->mnt_dir);
++			if (n > best && strncmp(path, me->mnt_dir, n) == 0
++			 && (n == 1 || path[n] == '/' || path[n] == '\0'))
++				best = n;
++		}
++		endmntent(fp);
++	}
++	me = NULL;
++	if (best) {
++		path[best] = '\0';
++		me = find_mount_point(path, 0);
++	}
++	free(path);
++	return me ? me : find_mount_point(name, 1);
++}
++
+ int df_main(int argc, char **argv) MAIN_EXTERNALLY_VISIBLE;
+ int df_main(int argc UNUSED_PARAM, char **argv)
+ {
+@@ -222,7 +259,7 @@
+ 			mount_point = *argv++;
+ 			if (!mount_point)
+ 				break;
+-			mount_entry = find_mount_point(mount_point, 1);
++			mount_entry = df_mount_point(mount_point);
+ 			if (!mount_entry) {
+ 				bb_error_msg("%s: can't find mount point", mount_point);
+  set_error:

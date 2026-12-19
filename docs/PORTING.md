@@ -10,7 +10,7 @@
 
 ```bash
 python3 -B scripts/platform_measurements.py
-JOBS=4 python3 -B scripts/platform_replay.py ../morecore-os-1_0_0-ac880-pro \
+JOBS=4 python3 -B scripts/platform_replay.py ../morecore-os-1_1_0-ac880-pro \
     --rebuild "$HOME/mc-check-01" --qemu
 ```
 
@@ -61,7 +61,7 @@ ARM 侧本版验证于 PYNQ 2.7、Linux 5.4.0-xilinx-v2020.2、Cortex-A9 硬浮�
 
 ## FPGA 与交付物
 
-1.0.0 使用 `hp26yz2` 位流和 `standard` 配置，使用标准 RV32M 乘法。历史版 `hp26n` 是另一个位流。源码 ZIP 中 `hardware-snapshot/rtl` 和 `hardware-snapshot/board` 保存该次实现的输入。即使源码中包含可选的双路点积指令，也不能据此假定固件启用了它。复建参考版硬件时，在新的工作目录内使用快照的 `rtl/` 与 `board/`，同时保留顶层的 `profiles/`、`scripts/` 与其他软件文件。软件复建与核对直接在原始解压目录执行。新生成的位流须按本节重新验收。
+1.1.0 沿用 1.0.0 的 `hp26yz2` 位流和 `standard` 配置，使用标准 RV32M 乘法。历史版 `hp26n` 是另一个位流。源码 ZIP 中 `hardware-snapshot/rtl` 和 `hardware-snapshot/board` 保存该次实现的输入。即使源码中包含可选的双路点积指令，也不能据此假定固件启用了它。复建参考版硬件时，在新的工作目录内使用快照的 `rtl/` 与 `board/`，同时保留顶层的 `profiles/`、`scripts/` 与其他软件文件。软件复建与核对直接在原始解压目录执行。新生成的位流须按本节重新验收。
 
 AC880 Pro 的 MIG 由 `python3 scripts/import_mig.py /path/to/mig_b.prj` 导入并校验。其他板需自行核查板厂工程并提供板型专用路径。`board/ip.tcl` 将已知格式的 AXI 用户接口改为原生接口并调整 bank machine 数量，若 XML 格式不同应重新审查。先在 Windows 项目根目录生成对应板型的 IP，再启动一次独立命名的布局布线。
 
@@ -83,7 +83,7 @@ vivado -mode batch -source board/resume.tcl -tclargs os26 synth os26b platform-1
 set -e
 export MC_BOARD=ac880-pro N=26
 run=os26
-name=morecore-os-1_0_0-ac880-pro
+name=morecore-os-1_1_0-ac880-pro
 python3 -B scripts/implementation.py "reports/$run"
 export CORE_HZ=$(awk '{print $4}' "reports/$run/pll.txt")
 bash scripts/platform_build.sh
@@ -231,4 +231,5 @@ int mc_kernel(const struct mc_task *t, void *data, unsigned id)
 1. 检查布局布线后报告。要求无未布通网络，建立、保持和脉宽检查通过，MIG 时钟独立，内部端点完整约束，跨时钟域和总线偏斜检查通过。逐项复核外部输出端约束。`scripts/implementation.py` 的通过结果只覆盖脚本中的检查项。
 2. 执行 `scripts/hp0_test.sh` 和隔离的系统仿真。前者覆盖 GP0 迁址、29 与 30 位偏移的 Sv32、SBI、多核探测和带背压的 HP0 读写。`sim/hp0_guard_tb.sv` 测试 15 种普通授权 × 9 种共享池，按 MiB 检查整个地址范围的首末缓存行与读写方向，共 552,960 个组合。调整地址布局时同时修改 `board/hp0.sv`、`board/bridge.sv`、RTL 缓存与 TLB、引导代码、设备树、驱动和测试。
 3. 在可替换 PL 的空闲板上依次执行 `setup`、`load`、`check`、`start`。检查本地 DDR、双向共享数据、PS 不能在 PL 正运行时撤销映射、实际时钟、在线核数、页号与两种内存容量。随后按[板端指南](PLATFORM.md)复测。记录至少 15 轮完整时间戳。优先比较同一负载、相同核数、同一缓存交接和计时口径。
-4. 将随机测试文件写入 `/persist`，保存哈希到 `/root`，正常 `stop` 后执行 `fsck`，再启动验证哈希和 SSH 主机身份。测试私有模式、局域网 DHCP、名称冲突与 SSH 密钥拒绝。新板的系统验证和时序结果不得沿用 AC880 Pro 的数字。
+4. 两种内核均需内建 ext4、OverlayFS、tmpfs 和对应的 PS 块设备驱动或模块。PS 必须支持预分配、独占锁和刷新。升级还需要独立挂载命名空间与 loop。用 `sudo unshare --mount --propagation private -- python3 -B sim/storage_test.py` 在隔离的开发环境验证临时镜像。测试使用真实 loop 设备，不要在运行 PL 的 PS 上做这项开发测试。
+5. 在 `/etc`、`/usr/local`、`/persist` 和 `/root` 写入唯一测试文件，记录摘要。正常 `stop` 后执行 `fsck`，再启动验证文件、删除记录和 SSH 主机身份，检查 `/run`、`/tmp`、`/dev/shm` 已清空。用独立测试盘验证空间耗尽及恢复。测试私有模式、局域网 DHCP、名称冲突与 SSH 密钥拒绝。新板的系统验证和时序结果不得沿用 AC880 Pro 的数字。

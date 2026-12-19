@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,7 +49,7 @@ static void verify(void)
     }
 }
 
-static void disk(void)
+static void disk(int overlay)
 {
     struct stat dev, file;
     struct statvfs space;
@@ -58,7 +60,14 @@ static void disk(void)
         fputs("Need /dev/mcd0 on /persist with 8 MiB additional headroom\n", stderr);
         exit(1);
     }
-    char path[] = "/persist/.mcio.XXXXXX";
+    struct statfs root;
+    if (overlay && (statfs("/", &root) || (unsigned)root.f_type != OVERLAYFS_SUPER_MAGIC ||
+                    root.f_blocks != space.f_blocks)) {
+        fputs("Expected a persistent MoreCore overlay root\n", stderr);
+        exit(1);
+    }
+    char path[40];
+    snprintf(path, sizeof(path), "%s/.mcio.XXXXXX", overlay ? "" : "/persist");
     int fd = mkostemp(path, O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("O_DIRECT temporary file");
     if (unlink(path)) fail("unlink");
@@ -74,8 +83,8 @@ static void disk(void)
     double readtime = now() - start;
     if (close(fd)) fail("close");
     verify();
-    printf("MC disk PASS %zu MiB PL O_DIRECT 128 KiB write+fdatasync=%.2f read=%.2f MiB/s (PS cached)\n",
-           bytes/MIB, bytes/MIB/written, bytes/MIB/readtime);
+    printf("MC %s PASS %zu MiB PL O_DIRECT 128 KiB write+fdatasync=%.2f read=%.2f MiB/s (PS cached)\n",
+           overlay ? "root" : "disk", bytes/MIB, bytes/MIB/written, bytes/MIB/readtime);
 }
 
 static void transfer(int fd, void *buf, size_t len, int output)
@@ -174,7 +183,8 @@ int main(int argc, char **argv)
     unsigned long mib = strtoul(argv[2], &end, 10);
     if (*end || !mib || mib > 16) goto usage;
     unsigned long port = 0;
-    int storage = !strcmp(argv[1], "disk"), lan = !strcmp(argv[1], "lan");
+    int overlay = !strcmp(argv[1], "root");
+    int storage = overlay || !strcmp(argv[1], "disk"), lan = !strcmp(argv[1], "lan");
     if (argc == 4) {
         if (strcmp(argv[1], "pl")) goto usage;
         port = strtoul(argv[3], &end, 10);
@@ -185,11 +195,11 @@ int main(int argc, char **argv)
     if (rc) { errno = rc; fail("allocation"); }
     if (!port)
         for (size_t i = 0; i < bytes / 4; ++i) data[i] = pattern(i);
-    if (storage) disk();
+    if (storage) disk(overlay);
     else network(port, lan);
     free(data);
     return 0;
 usage:
-    fputs("usage: mcio disk|ps|lan MiB | mcio pl MiB PS_PORT (1..16 MiB)\n", stderr);
+    fputs("usage: mcio disk|root|ps|lan MiB | mcio pl MiB PS_PORT (1..16 MiB)\n", stderr);
     return 2;
 }

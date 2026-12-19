@@ -155,8 +155,8 @@ static volatile sig_atomic_t stop;
 static void restore(void){if(tty)tcsetattr(0,TCSANOW,&save);}
 static void interrupted(int sig){(void)sig;stop=1;}
 struct reply {
-    const char *end,*begin;
-    size_t end_at,begin_at;
+    const char *end,*begin,*failure;
+    size_t end_at,begin_at,failure_at;
     int started,truncated;
 };
 static int token_byte(const char *s,size_t *pos,unsigned c){
@@ -168,11 +168,12 @@ static int reply_byte(struct reply *r,unsigned word){
     // Bit 9 belongs to the first valid byte following a gap. Old output
     // left behind before the command frame is allowed to have gaps.
     if(word&512){
-        r->begin_at=r->end_at=0;
+        r->begin_at=r->end_at=r->failure_at=0;
         if(r->started)r->truncated=1;
     }
     unsigned c=word&255;
     if(!r->started && token_byte(r->begin,&r->begin_at,c))r->started=1;
+    if(token_byte(r->failure,&r->failure_at,c))return -1;
     return token_byte(r->end,&r->end_at,c);
 }
 static int console(int timeout,const char *match,const char *begin){
@@ -181,6 +182,8 @@ static int console(int timeout,const char *match,const char *begin){
     if(flock(lock,LOCK_EX|LOCK_NB))die("MoreCore console in use. Detach the other terminal with Ctrl-].");
     double end=now()+timeout;
     struct reply reply={.end=match,.begin=begin};
+    if(match && !strcmp(match,"MoreCore Linux ready"))
+        reply.failure="MoreCore recovery: persistent root unavailable. RAM console only.";
     int in=1;
     if(isatty(0) && !tcgetattr(0,&save)){
         struct termios t=save;cfmakeraw(&t);
@@ -197,10 +200,12 @@ static int console(int timeout,const char *match,const char *begin){
             unsigned c=reg[CHARIO];if(!(c&256))break;
             buf[count++]=c&255;activity=1;
             gap|=c&512;
-            if(reply_byte(&reply,c)){matched=1;break;}
+            matched=reply_byte(&reply,c);
+            if(matched)break;
         }
         if(count && fwrite(buf,1,count,stdout)!=count)fail("console output");
         if(gap)fprintf(stderr,"MoreCore: console output lost while TX FIFO was full\n");
+        if(matched<0)return 126;
         if(matched)return reply.truncated?125:0;
         if(reg[CMD]&ERR)die("DDR bus error");
         if((reg[CMD]&HALTED) && !(reg[CMD]&TX) && !activity) {

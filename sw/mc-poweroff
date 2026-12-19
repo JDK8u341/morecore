@@ -1,10 +1,23 @@
 #!/bin/sh
 # Invoke from the PS console after closing guest applications.
 set -eu
-cd /
+if [ ! -e /run/mc-console.pid ]; then
+    # Standalone (no PS disk). Never take this shortcut in a disk boot.
+    [ ! -e /dev/mcd0 ] && [ ! -x /sbin/mc-root ] || exit 1
+    sync
+    echo 'MoreCore storage offline'
+    poweroff -f
+    exit 1
+fi
+refuse() { echo "$*" >&2; exit 1; }
 ssh_busy() {
     awk '$2 ~ /:0016$/ && $4 == "01" {busy=1} END {exit !busy}' /proc/net/tcp
 }
+[ "$PPID" = "$(cat /run/mc-console.pid)" ] || refuse 'Stop from the PL console after exiting SSH'
+[ "$(readlink /proc/"$PPID"/cwd)" = / ] || refuse 'Leave the current directory with cd / first'
+if grep -q '^overlay / overlay ' /proc/mounts; then
+    cmp -s /run/mc-mounts /proc/self/mountinfo || refuse 'Check guest mounts before stopping'
+fi
 if ssh_busy; then
     sleep 1
     if ssh_busy; then
@@ -12,16 +25,38 @@ if ssh_busy; then
         exit 1
     fi
 fi
-# A busy mount must leave the worker and login services available.
+# Close the accept/fork race while checking other jobs. On refusal leave
+# every mount in place and immediately resume both services.
+paused=
+resume() {
+    for p in $paused; do kill -CONT "$p" 2>/dev/null || :; done
+}
+trap resume EXIT
+allowed=" 1 $$ $PPID "
+for name in dropbear udhcpc mcname mcworker; do
+    [ -s "/run/$name.pid" ] || continue
+    p=$(cat "/run/$name.pid")
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    [ "$p" -gt 1 ] && [ "$(cat /proc/"$p"/comm 2>/dev/null)" = "$name" ] || continue
+    case "$name" in
+        dropbear|udhcpc) kill -STOP "$p"; paused="$paused $p" ;;
+    esac
+    allowed="$allowed$p "
+done
+for file in /proc/[0-9]*/exe; do
+    # Kernel threads have the symlink but no executable behind it.
+    [ -e "$file" ] || continue
+    pid=${file#/proc/}
+    pid=${pid%/exe}
+    case "$allowed" in
+        *" $pid "*) ;;
+        *) refuse "Process $pid still active. Stop guest jobs first." ;;
+    esac
+done
 sync
-bound=0
-if mountpoint -q /root; then umount /root; bound=1; fi
-if mountpoint -q /persist && ! umount /persist; then
-    if [ "$bound" = 1 ]; then mount -o bind /persist/root /root; fi
+: >/run/mc-stop
+if ! kill -HUP "$PPID"; then
+    rm -f /run/mc-stop
     exit 1
 fi
-for pid in /run/dropbear.pid /run/udhcpc.pid /run/mcname.pid /run/mcworker.pid; do
-    if [ -s "$pid" ]; then kill "$(cat "$pid")" 2>/dev/null || :; fi
-done
-echo 'MoreCore storage offline'
-poweroff -f
+trap - EXIT

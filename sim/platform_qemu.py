@@ -8,8 +8,12 @@ import struct
 import select
 from pathlib import Path
 import subprocess as sp
+import sys
 from tempfile import TemporaryDirectory
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "board"))
+import storage
 
 
 def run(*args, **kw):
@@ -114,15 +118,88 @@ def conflict():
 
 
 def busy_mount(pl, console, ssh):
-    # The interactive shell holds /persist while its child attempts to
-    # unmount. The failure must restore /root and leave both daemons up.
+    # Refuse to shut down with a busy shell, another process or an extra mount.
     pl.stdin.write(b"\ncd /persist && ! mc-poweroff && mountpoint -q /root && "
                    b'mountpoint -q /persist && echo busy-rollback-"ok"; cd /\n')
     pl.stdin.flush()
     wait_for(pl, console, b"busy-rollback-ok", 12)
+    pl.stdin.write(b"sleep 60 & p=$!; sleep 0.2; ! mc-poweroff && echo job-blocked-\"ok\"; kill $p; wait $p\n"
+                   b"mount -t tmpfs -o size=1m tmpfs /mnt && ! mc-poweroff && "
+                   b'umount /mnt && echo mount-blocked-"ok"\n')
+    pl.stdin.flush()
+    wait_for(pl, console, b"job-blocked-ok", 12)
+    wait_for(pl, console, b"mount-blocked-ok", 12)
     run(*ssh, "set -e; cd /persist; sha256sum -c /root/test.sha256; "
         "kill -0 $(cat /run/mcworker.pid); kill -0 $(cat /run/dropbear.pid)", timeout=12)
-    print("Busy ext4 PASS: root rebound, SSH, data and worker survived")
+    print("Busy ext4 PASS: cwd, job and extra mount refused; SSH, data and worker survived")
+
+
+def persistent_root(ssh, first, upstream):
+    cmd = """set -eu
+        grep '^overlay / overlay rw,' /proc/mounts
+        mountpoint -q /root; mountpoint -q /persist
+        test "$(stat -c %d /root)" = "$(stat -c %d /persist)"
+        test "$(stat -c %d /etc)" = "$(stat -c %d /)"
+        test "$(stat -c %d /)" != "$(stat -c %d /persist)"
+        test "$(stat -f -c %b /)" = "$(stat -f -c %b /persist)"
+        test -L /var/run
+        test "$(stat -c %a /var/tmp)" = 1777
+        mounted() { df -k "$1" | awk 'NR == 2 {print $NF}'; }
+        test "$(mounted /root)" = /root
+        test "$(mounted /persist/root)" = /persist
+        test "$(mounted /var/run)" = /run
+        test "$(mounted /bin/sh)" = /
+        test "$(mounted /dev/mcd0)" = /persist
+        test "$(cd /root && mounted .)" = /root
+        ! df /definitely-absent >/dev/null 2>&1 || exit 1
+        for d in /tmp /run /dev/shm; do
+            mountpoint -q "$d"; test ! -e "$d/transient"; touch "$d/transient"
+        done
+    """
+    if first:
+        cmd += """echo custom >>/etc/hosts
+            rm /etc/motd
+            echo config >/etc/mc-setting
+            echo app >/opt/demo
+            echo home >/home/data
+            echo state >/var/lib/test
+            echo rootfs >/root-level
+            echo user >/root/profile
+            echo '#!/bin/sh' >/usr/local/bin/greet
+            echo 'echo hello' >>/usr/local/bin/greet
+            chmod 755 /usr/local/bin/greet
+            ln -s /opt/demo /usr/local/lib/demo
+            rm /etc/resolv.conf; echo custom-dns >/etc/resolv.conf
+            echo keep >/var/tmp/keep
+            mv /var/log /var/renamed-log
+            test ! -e /var/log
+            echo log >/var/renamed-log/service
+            ln /var/tmp/keep /var/lib/linked
+            ln -s /root/profile /home/alias
+            sync
+        """
+    else:
+        cmd += """grep -qx custom /etc/hosts; test ! -e /etc/motd
+            grep -qx config /etc/mc-setting; grep -qx app /usr/local/lib/demo
+            grep -qx home /home/data; grep -qx state /var/lib/test
+            grep -qx rootfs /root-level; grep -qx user /persist/root/profile
+            test "$(greet)" = hello; grep -qx custom-dns /etc/resolv.conf
+            test ! -e /var/log; grep -qx log /var/renamed-log/service
+            grep -qx keep /var/tmp/keep
+            test "$(stat -c %i /var/lib/linked)" = "$(stat -c %i /var/tmp/keep)"
+            test "$(mounted /home/alias)" = /root
+            test "$(mounted /root/profile)" = /root
+            test "$(mounted /persist/root/profile)" = /persist
+            test "$(mounted /etc/hosts)" = /
+            test "$(mounted /usr/local/lib/demo)" = /
+        """
+        if upstream:
+            cmd += "grep -qx tick100 /var/lib/renamed; test ! -e /var/lib/before"
+        else:
+            cmd += "echo tick100 >/var/lib/before; mv /var/lib/before /var/lib/renamed; sync"
+    run(*ssh, cmd, timeout=25)
+    print("Persistent root PASS", "create" if first else "restore",
+          "stock" if upstream else "tuned")
 
 
 def clock_net(ssh):
@@ -250,7 +327,7 @@ def standalone(images, tuned=False, rtc=0):
             terminate(pl)
 
 
-def boot(images, first, upstream=False):
+def boot(images, first, upstream=False, fault=None):
     # Directly share the guest's RAM file with the same PS backend that
     # runs on ARM. The emulated supervisor uses the release kernel as-is.
     kernel = images / ("upstream/Image" if upstream else ("Image32-25" if first else "Image32"))
@@ -280,6 +357,16 @@ def boot(images, first, upstream=False):
                            "-append", "earlycon=sbi console=ttyS0 rdinit=/init panic=-1 kernelcore=252M" + policy,
                            "-nographic", "-monitor", "none", "-no-reboot"],
                           stdin=sp.PIPE, stdout=log, stderr=sp.STDOUT)
+            if fault == "layout":
+                wait_for(pl, console, b"MoreCore recovery:")
+                assert b"MoreCore Linux ready" not in console.read_bytes()
+                assert b"SSH public keys enabled" not in console.read_bytes()
+                pl.stdin.write(b'\ntest ! -e /run/dropbear.pid && cd / && mc-poweroff\n')
+                pl.stdin.flush()
+                assert pl.wait(timeout=25) == 0
+                assert b"MoreCore storage offline" in console.read_bytes()
+                print("Bad disk PASS: recovery console, no SSH or false readiness, clean stop")
+                return
             wait_for(pl, console, b"MoreCore Linux ready")
             assert b"SSH public keys enabled" in console.read_bytes()
             assert b"Clock source PS" in console.read_bytes()
@@ -293,6 +380,20 @@ def boot(images, first, upstream=False):
             assert "Source     PS" in clock.stdout
             assert abs(int(clock.stdout.splitlines()[-1]) - time.time()) < 5
             print("Live PS time PASS", clock.stdout.splitlines()[0:2])
+            if fault == "interrupt":
+                # Disposable virtual board only. Stop QEMU after durable writes,
+                # leaving the ext4 journal dirty; the host and its cache stay up.
+                run(*ssh, "set -e; dd if=/dev/urandom of=/var/lib/durable bs=4096 count=32; "
+                    "sha256sum /var/lib/durable >/root/durable.sha; sync", timeout=25)
+                pl.kill()
+                pl.wait(timeout=10)
+                return
+            if fault == "recover":
+                run(*ssh, "set -e; sha256sum -c /root/durable.sha; grep -qx custom /etc/hosts; "
+                    "test ! -e /etc/motd; grep -qx tick100 /var/lib/renamed", timeout=20)
+                assert b"recovery complete" in console.read_bytes()
+                print("Simulated guest interruption PASS: ext4 replay and synced content")
+            persistent_root(ssh, first, upstream)
             if first:
                 clock_net(ssh)
                 cmd = ("set -e; uname -m; rv32m; neofetch --compact; df -k / /tmp /dev/shm /persist; "
@@ -302,7 +403,7 @@ def boot(images, first, upstream=False):
                        "mcmem 16 2 stream >/tmp/stream; cat /tmp/stream; grep -q 'PL=0 KiB PS=16384 KiB' /tmp/stream; "
                        "mcmem 8 4 zero; mcmem 8 4 stream-zero; "
                        "mcmem 624 4 >/tmp/wide; cat /tmp/wide; grep -q 'PS banks low=' /tmp/wide; "
-                       "mcbuf test; mcbuf latency; mcio disk 2; "
+                       "mcbuf test; mcbuf latency; mcio disk 2; mcio root 2; "
                        "mcbuf 4; cd /persist; dd if=/dev/urandom of=test bs=64k count=32; "
                        "sha256sum test >/root/test.sha256; sync")
             else:
@@ -420,9 +521,16 @@ def test():
     Path("leases").touch()
     dhcp = sp.Popen(["busybox", "udhcpd", "-f", "dhcp.conf"])
     try:
+        boot(images, True, fault="layout")
+        run("e2fsck", "-fn", "disk.img", stdout=sp.DEVNULL)
+        with TemporaryDirectory(dir=".") as seed:
+            storage.layout(Path(seed), False)
+            run("mkfs.ext4", "-q", "-F", "-b", "4096", "-L", storage.LABEL, "-d", seed, "disk.img")
         boot(images, True)
         boot(images, False)
         boot(images, False, upstream=True)
+        boot(images, False, fault="interrupt")
+        boot(images, False, upstream=True, fault="recover")
     finally:
         terminate(dhcp)
     print("QEMU PASS: stock and tuned standalone, RTC where fitted, tuned 25/100, upstream + module, key continuity, both RAM banks, shared memory, ext4, private and LAN SSH")

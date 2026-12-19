@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise storage switching with disposable regular files. No loop mounts."""
+"""Disposable images only. The real migration test needs a private mount namespace."""
 import fcntl
 import hashlib
 import os
@@ -9,10 +9,146 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "board"))
 import storage as s
+
+
+class SystemDisk(unittest.TestCase):
+    def test_volume_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            disk = base/s.IMAGE
+            with disk.open("wb") as fp:
+                fp.truncate(64*s.MIB)
+            subprocess.run(["mkfs.ext4", "-q", "-F", "-L", "morecore", disk], check=True)
+            with self.assertRaisesRegex(ValueError, "morecore11"):
+                s.volume(disk)
+            s.volume(disk, "morecore")
+            os.link(disk, base/"second")
+            with self.assertRaisesRegex(ValueError, "dedicated"):
+                s.image_file(disk)
+            (base/"second").unlink()
+            disk.chmod(0o666)
+            with self.assertRaisesRegex(ValueError, "permissions"):
+                s.image_file(disk)
+            disk.chmod(0o600)
+            with patch.object(s, "read", return_value="/dev/loop0"):
+                with self.assertRaisesRegex(ValueError, "loop"):
+                    s.volume(disk)
+
+    def test_fresh(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            disk = base/s.IMAGE
+            with patch.object(s, "capacity", return_value=(64, 4096, 3072)), \
+                    patch.object(s, "headroom", return_value=(3071, 3072)):
+                with self.assertRaisesRegex(ValueError, "headroom changed"):
+                    s.prepare(disk, "64")
+            self.assertEqual(list(base.iterdir()), [])
+            with patch.object(s, "capacity", return_value=(64, 4096, 3072)), \
+                    patch.object(s, "headroom", return_value=(4032, 3072)):
+                s.prepare(disk, "64")
+            self.assertEqual(s.image_file(disk).st_size, 64*s.MIB)
+            self.assertGreaterEqual(disk.stat().st_blocks*512, disk.stat().st_size)
+            self.assertEqual(s.read("debugfs", "-R", "cat /layout", disk), s.LAYOUT.strip())
+            with self.assertRaisesRegex(ValueError, "replace"):
+                s.prepare(disk, "64")
+
+    def test_capacity(self):
+        # Model the measured AC880 free space. Count the old disk as in use,
+        # even if a larger replacement could fit after deleting it.
+        fs = SimpleNamespace(f_bavail=5102664, f_frsize=1024, f_blocks=14598936)
+        with patch.object(s.os, "statvfs", return_value=fs):
+            self.assertEqual(s.capacity("/", "auto", 512), (1536, 4983, 3072))
+            for wanted in ("4096", "2048", "256", "99M", "-1", "0", "16385"):
+                with self.assertRaises(ValueError):
+                    s.capacity("/", wanted, 512)
+            fs.f_bavail = (3072+64+512)*1024
+            self.assertEqual(s.capacity("/", "auto", 512)[0], 512)
+            fs.f_bavail -= 1
+            with self.assertRaises(ValueError):
+                s.capacity("/", "auto", 512)
+            fs.f_blocks = 65536*1024
+            fs.f_bavail = 32768*1024
+            self.assertEqual(s.capacity("/", "auto", 512), (4096, 32768, 13108))
+
+    def test_layout(self):
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            for name in ("root", "etc/dropbear", "data", "upper", "work", "lost+found"):
+                (base/name).mkdir(parents=True)
+                (base/name/"file").write_bytes(os.urandom(40))
+            (base/"layout").write_text("keep me")
+            (base/".link").symlink_to("root/file")
+            os.link(base/"upper/file", base/".other")
+            before = {p.relative_to(base): (p.lstat().st_ino, p.read_bytes())
+                      for p in base.rglob("*") if p.is_file()}
+            s.layout(base, True)
+            self.assertEqual((base/"layout").read_text(), s.LAYOUT)
+            self.assertEqual(list((base/"upper").iterdir()), [])
+            self.assertEqual(list((base/"work").iterdir()), [])
+            for name, pair in before.items():
+                p = base/"data"/name
+                self.assertEqual((p.lstat().st_ino, p.read_bytes()), pair)
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            (base/"root").symlink_to("/")
+            with self.assertRaises(ValueError):
+                s.layout(base, True)
+            self.assertEqual(list(base.iterdir()), [base/"root"])
+
+    def test_migration_guards(self):
+        with tempfile.TemporaryDirectory() as t:
+            folder = Path(t)
+            legacy, disk = folder/s.LEGACY, folder/s.IMAGE
+            with legacy.open("wb") as fp:
+                fp.truncate(64*s.MIB)
+            with self.assertRaisesRegex(ValueError, "storage-migrate"):
+                s.prepare(disk, "64")
+            with self.assertRaises(ValueError):
+                s.prepare(disk, "32", True)
+            disk.symlink_to(legacy)
+            with self.assertRaisesRegex(ValueError, "replace"):
+                s.prepare(disk, "64", True)
+            disk.unlink()
+            with legacy.open("rb") as fp, patch.object(s, "capacity", return_value=(64, 4096, 3072)):
+                fcntl.flock(fp, fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    s.prepare(disk, "64", True)
+            self.assertEqual(list(folder.iterdir()), [legacy])
+
+    @unittest.skipUnless(os.geteuid() == 0 and not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"),
+                         "run unshare --mount --propagation private as root for loopback migration")
+    def test_ext4_clone(self):
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            folder = Path(td)
+            legacy, disk = folder/s.LEGACY, folder/s.IMAGE
+            with tempfile.TemporaryDirectory(dir=td) as tmp:
+                seed = Path(tmp)
+                (seed/"root").mkdir(mode=0o700)
+                (seed/"root/.profile").write_text("PL data")
+                (seed/"upper").write_text("user file")
+                subprocess.run(["mkfs.ext4", "-q", "-F", "-b", "4096", "-L", "morecore",
+                                "-d", seed, legacy, "64M"], check=True)
+            with legacy.open("rb") as fp:
+                before = s.checksum(fp)
+            with patch.object(s, "import_layout", side_effect=RuntimeError("interrupted")):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    s.prepare(disk, "96", True)
+            self.assertEqual(list(folder.iterdir()), [legacy])
+            s.prepare(disk, "96", True)
+            with self.assertRaises(ValueError):
+                s.prepare(disk, "96", True)
+            self.assertEqual(disk.stat().st_size, 96*s.MIB)
+            self.assertGreaterEqual(disk.stat().st_blocks*512, disk.stat().st_size)
+            self.assertEqual(s.read("debugfs", "-R", "cat /data/root/.profile", disk), "PL data")
+            self.assertEqual(s.read("debugfs", "-R", "cat /data/upper", disk), "user file")
+            self.assertEqual(s.read("debugfs", "-R", "cat /layout", disk), s.LAYOUT.strip())
+            with legacy.open("rb") as fp:
+                self.assertEqual(s.checksum(fp), before)
 
 
 class Selection(unittest.TestCase):
@@ -72,9 +208,9 @@ class Selection(unittest.TestCase):
             original = base / s.IMAGE
             dest = mount / "morecore" / s.IMAGE
             with original.open("wb") as out:
-                out.truncate(16*s.MIB)
+                out.truncate(64*s.MIB)
             original.chmod(0o600)
-            subprocess.run(["mkfs.ext4", "-q", "-F", original], check=True)
+            subprocess.run(["mkfs.ext4", "-q", "-F", "-L", s.LABEL, original], check=True)
             want = hashlib.sha256(original.read_bytes()).digest()
             spec = dict(mount=card, uuid="id1")
             with patch.object(s, "identify", return_value=spec) as identify:

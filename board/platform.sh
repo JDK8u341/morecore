@@ -6,7 +6,7 @@ cd -P "$(dirname "$0")"
 base=$PWD
 bin=$base/board/platform
 data=/var/lib/morecore
-disk=$data/pl-data.ext4
+disk=$data/pl-system.ext4
 key=$data/authorized_keys
 unit=morecore-io.service
 state=/run/morecore-platform
@@ -62,28 +62,12 @@ build_host() {
     make -C "$bin" KDIR="$k" all
     build_loader
 }
-storage() (
-    local mb=${1:-512} temp
-    [[ $mb =~ ^[0-9]{2,5}$ && $mb -ge 64 && $mb -le 16384 ]] || die "Use 64..16384 MiB"
-    install -d -m 700 "$data"
-    if [[ -e $disk || -L $disk ]]; then
-        [[ -f $disk && ! -L $disk && $(blkid -p -s TYPE -o value "$disk") == ext4 ]] ||
-            die "Existing storage is not a regular ext4 image. Left untouched."
-        echo "Preserving $disk ($(stat -c %s "$disk") bytes)"
-        return
-    fi
-    [[ $(df --output=avail -k "$data" | tail -1) -gt $(((mb+256)*1024)) ]] ||
-        die "Insufficient SD space for $mb MiB plus 256 MiB headroom"
-    temp=$(mktemp "$data/.disk.XXXXXXXX")
-    trap 'rm -f -- "$temp"' EXIT
-    fallocate -l "${mb}M" "$temp"
-    mkfs.ext4 -q -F -b 4096 -m 0 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -L morecore "$temp"
-    e2fsck -fn "$temp"
-    ln -T "$temp" "$disk"
-    rm -- "$temp"
-    trap - EXIT
-    echo "Created $disk ($mb MiB)"
-)
+storage() {
+    [[ ! -e $state && ! -e /sys/module/mcps ]] || die "Stop PL before provisioning storage"
+    if systemctl is-active -q "$unit"; then die "Stop the storage backend first"; fi
+    if [[ ! -e $data ]]; then mkdir -m 700 "$data"; fi
+    python3 -B storage.py storage "${1:-auto}"
+}
 authorize() {
     [[ -f $1 ]] || die "Supply an Ed25519 public key file"
     ssh-keygen -lf "$1"
@@ -198,11 +182,11 @@ preflight() {
     check_capacity "$mb" "$ram"
     [[ $mode == private || -e /sys/class/net/$PS_NIC/address ]] || die "Missing $PS_NIC"
     [[ ${MC_TICK_HZ:-25} == 25 || ${MC_TICK_HZ:-25} == 100 ]] || die "Invalid MC_TICK_HZ"
-    [[ -s $key && -f $disk && ! -L $disk && -x $bin/mcservice && -f $bin/mcps.ko ]] ||
-        die "Run setup first"
     [[ ! -d $state && ! -d /sys/module/mcps ]] || die "Stop the previous session first"
-    if losetup -j "$disk" | grep -q .; then die "Image already in use by a loop device"; fi
+    [[ -s $key && -f $disk && ! -L $disk && -x $bin/mcservice && -f $bin/mcps.ko ]] ||
+        die "Run build + storage-migrate for 1.0, or setup for a new board"
     if systemctl is-active -q "$unit"; then die "Another storage backend is running"; fi
+    python3 -B storage.py storage-check
 }
 abort_start() {
     # Only roll back a failed start while the guest is still stopped.
@@ -270,7 +254,7 @@ start() {
     rmdir "$tmp"
     ./mcctl console 120 'MoreCore Linux ready' </dev/null | tee "$state/boot.log"
     echo
-    python3 -B guest.py 'set -e; mountpoint -q /persist; mountpoint -q /root; test -s /run/dropbear.pid; mcbuf status; df -h / /tmp /dev/shm /persist'
+    python3 -B guest.py 'set -e; grep -q "^overlay / overlay rw," /proc/mounts; mountpoint -q /persist; mountpoint -q /root; test -s /run/dropbear.pid; mcbuf status; df -h / /tmp /dev/shm /persist'
     python3 -B guest.py 'cat /run/ssh/host.pub' | ssh-keygen -lf -
     if [[ ${MC_LINUX:-morecore} == upstream ]]; then
         python3 -B guest.py 'set -e; test "$(uname -r)" = 6.6.76; grep "^mc_platform " /proc/modules; test "$(cat /proc/sys/kernel/modules_disabled)" = 1'
@@ -312,9 +296,10 @@ check_window() {
 
 case "$action" in
     verify) verify; exit ;;
-    setup|build|load|boot|start|boot-local|start-local|stop|status|check|console|run|storage|storage-info|emmc-copy|emmc-use|storage-host|authorize|fsck|compute|matrix) ;;
+    setup|build|load|boot|start|boot-local|start-local|stop|status|check|console|run|storage|storage-info|storage-plan|storage-migrate|emmc-copy|emmc-use|storage-host|authorize|fsck|compute|matrix) ;;
     *) echo 'platform.sh verify | build | setup PUBLIC_KEY [DISK_MIB] | storage [MIB] | authorize PUBLIC_KEY'
        echo '              storage-info | emmc-copy MOUNT | emmc-use MOUNT | storage-host'
+       echo '              storage-plan [auto|MIB] | storage-migrate [auto|MIB] (preserves 1.0 disk)'
        echo '              load | check [1|512] | boot/start [POOL_MIB] [lan|private] [RAM_MIB]'
        echo '              MC_LINUX=upstream for 100 Hz stock Linux with the external HP0 module'
        echo '              boot-local/start-local [upstream|morecore] for local DDR and a console only'
@@ -334,8 +319,12 @@ verify
 source ./board.conf
 py=${MC_PYNQ_PYTHON:-$PYNQ_PYTHON}
 case "$action" in
-    setup|boot|start|fsck|storage) disk=$(python3 -B storage.py path) ;;
+    boot|start|fsck) disk=$(python3 -B storage.py path) ;;
     storage-info) exec python3 -B storage.py storage-info ;;
+    storage-plan) exec python3 -B storage.py "$@" ;;
+    storage-migrate)
+        if systemctl is-active -q "$unit"; then die "Stop the storage backend first"; fi
+        exec unshare --mount --propagation private -- python3 -B storage.py "$@" ;;
     emmc-copy|emmc-use|storage-host)
         if systemctl is-active -q "$unit"; then die "Stop the storage backend first"; fi
         exec python3 -B storage.py "$@" ;;
@@ -344,6 +333,7 @@ case "$action" in
     build) [[ ! -d $state || $(cat "$state/owner") != "$base" ]] || die "Stop this package before rebuilding"
            build_host ;;
     setup) [[ ! -e /sys/module/mcps && ! -e $state ]] || die "Stop the previous session before setup"
+           [[ ! -e $key && ! -L $key ]] || die "Existing public key. Use build + storage-migrate for 1.0 or build for 1.1"
            build_host; storage "${3:-$DISK_MIB}"; authorize "${2:?public key file required}" ;;
     storage) storage "${2:-$DISK_MIB}" ;;
     authorize) authorize "${2:?public key file required}" ;;
@@ -375,7 +365,7 @@ case "$action" in
         if [[ $(bits) == 5 && -e $state/local ]]; then
             python3 -B guest.py 'uname -a; mcclock; df -h / /tmp /dev/shm; head -4 /proc/meminfo'
         elif [[ $(bits) == 5 ]]; then
-            python3 -B guest.py 'uname -r; mcclock; mcbuf status; ip -4 addr; df -h / /tmp /dev/shm /persist; head -4 /proc/meminfo'
+            python3 -B guest.py 'uname -r; grep ^VERSION_ID= /etc/os-release; mcclock; mcbuf status; ip -4 addr; df -h / /persist /root /run /tmp /dev/shm; head -4 /proc/meminfo'
             python3 -B guest.py 'cat /run/ssh/host.pub' | ssh-keygen -lf -
         fi ;;
     run) active; [[ $(bits) == 5 ]] || die "PL not running"
@@ -392,7 +382,7 @@ case "$action" in
                  "$bin/mccompute" "${2:-4}" "${3:-$(cat CORES)}" "${4:-64}"
              fi ;;
     console) active; exec ./mcctl console ;;
-    fsck) [[ ! -d /sys/module/mcps ]] || die "Stop PL storage first"
-          [[ -f $disk && ! -L $disk ]] || die "No data disk"
+    fsck) if systemctl is-active -q "$unit"; then die "Stop the storage backend first"; fi
+          python3 -B storage.py storage-check
           flock -n "$disk" e2fsck -fn "$disk" ;;
 esac

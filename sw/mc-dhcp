@@ -14,7 +14,7 @@ case "$1" in
     deconfig|nak)
         withdraw
         ip -4 addr flush dev eth0
-        : >/etc/resolv.conf
+        : >/run/resolv.conf
         ;;
     renew|bound)
         if [ "$(cat /run/mcname.ip 2>/dev/null)" != "$ip" ]; then withdraw; fi
@@ -23,9 +23,9 @@ case "$1" in
         for gw in $router; do
             ip route add default via "$gw" dev eth0 && break
         done
-        : >/etc/resolv.conf
+        : >/run/resolv.conf
         for addr in $dns; do
-            printf 'nameserver %s\n' "$addr" >>/etc/resolv.conf
+            printf 'nameserver %s\n' "$addr" >>/run/resolv.conf
         done
         echo "PL eth0 $ip"
         if [ ! -s /run/mcname.pid ] || ! kill -0 "$(cat /run/mcname.pid)" 2>/dev/null; then

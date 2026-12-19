@@ -14,7 +14,7 @@ stamp = datetime.fromtimestamp(1797379200, tz=timezone.utc).timetuple()[:6]
 def add(z, name, content, *, store=False):
     name = Path(name).as_posix()
     script = name.endswith((".py", ".sh", "/mc-gcc", "/sw/init", "/sw/mc-init",
-                            "/sw/mc-dhcp", "/sw/mc-poweroff", "/mc-make"))
+                            "/sw/mc-dhcp", "/sw/mc-root", "/sw/mc-poweroff", "/mc-make"))
     info = ZipInfo(name, stamp)
     info.create_system = 3
     info.external_attr = (0o100755 if script else 0o100644) << 16
