@@ -56,6 +56,31 @@ def io_pairs(text):
     return out
 
 
+def expanded_memory(text):
+    """Match the large run and its own bank/verification counts, not the 8 MiB probes."""
+    results = list(re.finditer(r"^MC memory PASS (\d+) MiB (\d+) verified words$", text, re.M))
+    large = [m for m in results if int(m[1]) > 448]
+    check(len(large) == 1, "expected one large memory test")
+    sample = large[0]
+    size, words = map(int, sample.groups())
+    check(size <= 768 and words == size * 262144, "wrong number of verified words")
+    records = text[:sample.start()].splitlines()[-5:]
+    patterns = (r"first touch \+ fill (\d+) pages .+",
+                r"PS banks low=(\d+) KiB high=(\d+) KiB",
+                r"resident PL=(\d+) KiB PS=(\d+) KiB",
+                r"local read \+ check (\d+) pages .+",
+                r"external read \+ check (\d+) pages .+")
+    matches = [re.fullmatch(fmt, line) for fmt, line in zip(patterns, records)]
+    check(len(matches) == len(patterns) and all(matches), "missing memory bank evidence")
+    pages, low, high, local, remote, lp, rp = (
+        int(n) for match in matches for n in match.groups())
+    check(0 < local <= 256*1024 and 0 < remote <= 512*1024 and
+          min(low, high) > 0 and low % 4 == high % 4 == 0 and low+high == remote and
+          (lp*4, rp*4) == (local, remote) and pages == lp+rp == size*256,
+          "inconsistent memory banks or page totals")
+    return size
+
+
 def capture(runtime, logs):
     """Read only completed logs. Paths, IP addresses, SSH identities and disk hashes stay private."""
     def log(name):
@@ -68,8 +93,7 @@ def capture(runtime, logs):
     check("MoreCore OS hardware checks PASS" in hardware and
           "MC shared PASS 63 MiB" in hardware and "PS fabric events during tests" in hardware and
           "MC private TCP PASS" in hardware, "incomplete hardware checks")
-    ram = re.search(r"MC memory PASS (\d+) MiB", hardware)
-    check(ram and int(ram[1]) > 448, "both expanded RAM banks must be used")
+    ram = expanded_memory(hardware)
     mounts = {path: int(size) for size, path in re.findall(
         r"^(?:overlay|/dev/mcd0) +(\d+) +\d+ +\d+ +\d+% +(/|/persist|/root)$", hardware, re.M)
     }
@@ -84,7 +108,14 @@ def capture(runtime, logs):
           "CROSS_BOOT_PASS" in full and "RECLAIM_PASS" in full, "missing full volume recovery")
     check(all(x in log("original-final") for x in
               ("pl-data.ext4: OK", "authorized_keys: OK", "lan.mac: OK")), "old data changed")
-    check("LUA_REBOOT_PASS" in log("lua-return"), "missing build products after reboot")
+    restored = log("lua-official-return")
+    check(re.findall(r"^LUA_REBOOT_PASS run=(\d+)$", restored, re.M) == ["1", "2", "3"]
+          and restored.count("lua: OK") == restored.count("luac: OK") == 3,
+          "missing build products after reboot")
+    live = log("checked-live")
+    check("PL_LIVE_TREE_PASS" in live.splitlines() and "changed regular files 0" in live
+          and "missing 0 permissions/type/owner changes 0 symlink changes 0" in live,
+          "the migrated files must still match the pre-upgrade backup")
     with TemporaryDirectory() as temp:
         csv = Path(temp)/"stages.csv"
         subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("pl_stress_results.py")),
@@ -104,7 +135,7 @@ def capture(runtime, logs):
               [TOOLS[k] for k in ("gcc", "cc1", "as", "ld", "make")], "wrong PGO tools")
         times.append([round(x*1e6) for x in runs[0]])
     return dict(version=meta["version"], bitstream_sha256=bit, manifest_sha256=manifest,
-                blocks_kib=mounts["/"], memory_mib=int(ram[1]), native_us=times,
+                blocks_kib=mounts["/"], memory_mib=ram, native_us=times,
                 baseline=benchmark(log("baseline100"), "1.0.0"),
                 current=benchmark(log("bench-final"), "1.1.0"),
                 paired=io_pairs(log("duel-final")), stages_us=stages)
@@ -148,7 +179,7 @@ def render(data):
 
 ## 文件系统
 
-迁移演练和写满测试在候选版本完成。旧盘 512 MiB 只读，副本扩至 1,536 MiB，导入的数据目录与异机备份逐项比对。独立小测试盘写满后仍能正常停机、重启、读回原文件并释放空间。未在用户盘上制造空间耗尽，也未对真机做断电试验。
+迁移演练和写满测试在候选版本完成。旧盘 512 MiB 只读，副本扩至 1,536 MiB。交付版将管理控制台历史放在内存中。验收后在运行中的 PL 上与升级前备份逐项核验旧文件内容、目录、权限、属主和链接。独立小测试盘写满后仍能正常停机、重启、读回原文件并释放空间。未在用户盘上制造空间耗尽，也未对真机做断电试验。
 
 交付版根目录、/persist 和 /root 分别显示，容量均为 {data['blocks_kib']:,} KiB，共用同一空间。下表为六轮交替顺序测试中位数，单位 MiB/s。每次写 8 MiB，块长 128 KiB，PL 使用 O_DIRECT。写入计入 fdatasync，回读逐字核对，PS 端允许缓存。
 
@@ -184,11 +215,25 @@ def render(data):
 """
 
 
+def chart(data):
+    """Only the validated public timing table and checked-in assets are embedded."""
+    render(data)
+    assets = Path(__file__).resolve().parents[1]/"assets"
+    template = (assets/"storage-1.1.html").read_text(encoding="utf-8")
+    logo = (assets/"morecore-os.svg").read_text(encoding="utf-8").strip()
+    check(template.count("__LOGO__") == template.count("__SAMPLES__") == 1,
+          "unexpected 1.1 chart template")
+    payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return template.replace("__LOGO__", logo).replace("__SAMPLES__", payload)
+
+
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("data", type=Path, nargs="?", default=RESULTS)
     cli.add_argument("--capture", nargs=2, type=Path, metavar=("RUNTIME", "LOGS"))
     cli.add_argument("--runtime", type=Path, help="also check the extracted runtime manifest")
+    cli.add_argument("--html", type=Path, help="write a new standalone offline report")
     args = cli.parse_args()
     data = capture(*args.capture) if args.capture else json.loads(args.data.read_bytes())
     report = render(data)
@@ -198,4 +243,7 @@ if __name__ == "__main__":
         args.data.parent.mkdir(parents=True, exist_ok=True)
         with args.data.open("x", encoding="utf-8", newline="\n") as out:
             out.write(json.dumps(data, indent=2, sort_keys=True)+"\n")
+    if args.html:
+        with args.html.open("x", encoding="utf-8", newline="\n") as out:
+            out.write(chart(data))
     print(report, end="")

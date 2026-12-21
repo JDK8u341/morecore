@@ -138,6 +138,7 @@ def persistent_root(ssh, first, upstream):
     cmd = """set -eu
         grep '^overlay / overlay rw,' /proc/mounts
         mountpoint -q /root; mountpoint -q /persist
+        test "${HISTFILE:-}" != /run/mc-console.history
         test "$(stat -c %d /root)" = "$(stat -c %d /persist)"
         test "$(stat -c %d /etc)" = "$(stat -c %d /)"
         test "$(stat -c %d /)" != "$(stat -c %d /persist)"
@@ -165,6 +166,7 @@ def persistent_root(ssh, first, upstream):
             echo state >/var/lib/test
             echo rootfs >/root-level
             echo user >/root/profile
+            echo saved-history >/root/.ash_history
             echo '#!/bin/sh' >/usr/local/bin/greet
             echo 'echo hello' >>/usr/local/bin/greet
             chmod 755 /usr/local/bin/greet
@@ -183,6 +185,7 @@ def persistent_root(ssh, first, upstream):
             grep -qx config /etc/mc-setting; grep -qx app /usr/local/lib/demo
             grep -qx home /home/data; grep -qx state /var/lib/test
             grep -qx rootfs /root-level; grep -qx user /persist/root/profile
+            test "$(cat /root/.ash_history)" = saved-history
             test "$(greet)" = hello; grep -qx custom-dns /etc/resolv.conf
             test ! -e /var/log; grep -qx log /var/renamed-log/service
             grep -qx keep /var/tmp/keep
@@ -394,6 +397,10 @@ def boot(images, first, upstream=False, fault=None):
                 assert b"recovery complete" in console.read_bytes()
                 print("Simulated guest interruption PASS: ext4 replay and synced content")
             persistent_root(ssh, first, upstream)
+            pl.stdin.write(b'\ntest "$HISTFILE" = /run/mc-console.history && echo console-history-"ok"\n')
+            pl.stdin.flush()
+            wait_for(pl, console, b"console-history-ok", 12)
+            run(*ssh, 'test "$(cat /root/.ash_history)" = saved-history', timeout=12)
             if first:
                 clock_net(ssh)
                 cmd = ("set -e; uname -m; rv32m; neofetch --compact; df -k / /tmp /dev/shm /persist; "

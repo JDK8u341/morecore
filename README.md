@@ -10,7 +10,7 @@
 
 系统在挂载 SD 前从已同步的 [PS 取得时间](docs/CLOCK.md)，随后由 PL 自行计时。支持原版与定制 Linux 纯本地启动、按核地址翻译刷新和 [PL 原生矩阵库](docs/PORTING.md#pl-原生矩阵库)。在 PL 运行 `mcclock`、`mcgemm test` 和 `mcgemm 104 104 104 auto 1` 可检查时钟、矩形矩阵和自动选择线程数。配套的原生 C/C++ 开发包提供 PGO 和可选 MoreCore GCC 后端。
 
-本地完整交付文件为 `release/MoreCore-OS-1.1.0-AC880-Pro.zip`，包含运行包、对应源码、两种原生开发包及源码、版本绑定的 PYNQ Notebook 和实测记录。发布目录不纳入 Git。历史 1.0 版可查看[性能与分段计时](docs/hp26yz2-1.0.html)，或用 `python3 -B scripts/replay_100.py` 复算公开表格。[1.0 验收标准](docs/RELEASE-1.0.md)与[历史候选数据](docs/QUALIFICATION.md)另列。
+本地完整交付文件为 `release/MoreCore-OS-1.1.0-AC880-Pro.zip`，包含运行包、对应源码、两种原生开发包及源码、版本绑定的 PYNQ Notebook 和实测记录。解压后打开 `hp26yz2-1.1.html` 可查看磁盘对照、三轮编译和 20 次重启。发布目录不纳入 Git。历史 1.0 版可查看[性能与分段计时](docs/hp26yz2-1.0.html)，或用 `python3 -B scripts/replay_100.py` 复算公开表格。[1.0 验收标准](docs/RELEASE-1.0.md)与[历史候选数据](docs/QUALIFICATION.md)另列。
 
 <details>
 <summary>0.1.0 历史配置和性能</summary>

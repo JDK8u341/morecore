@@ -128,6 +128,7 @@ def check(large, io=False, require_fabric=False, console=0, rtc=False):
         require(re.search(r"start_pfn:\s+589824\b", mem), "MOVABLE must start at 0x90000000")
     df = pl("mountpoint -q /root; mountpoint -q /persist; "
             "grep '^overlay / overlay rw,' /proc/mounts; "
+            "test \"$HISTFILE\" = /run/mc-console.history; "
             "test \"$(stat -c %d /root)\" = \"$(stat -c %d /persist)\"; "
             "df -k / /tmp /dev/shm /run /persist /root")
     for path, blocks in (("/run",8192),("/tmp",32768),("/dev/shm",32768)):

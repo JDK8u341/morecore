@@ -93,7 +93,11 @@ if /sbin/mc-root prepare; then
     head -4 /proc/meminfo
     echo 'MoreCore Linux ready'
     while :; do
-        setsid cttyhack chroot "$root" /bin/sh -c 'echo $$ >/run/mc-console.pid; exec /bin/sh -i'
+        # ash otherwise appends management commands to the SSH user's
+        # history and eventually replaces that file with its bounded tail.
+        # Only the management console inherits this tmpfs path.
+        HISTFILE=/run/mc-console.history setsid cttyhack chroot "$root" /bin/sh -c \
+            'echo $$ >/run/mc-console.pid; exec /bin/sh -i'
         if [ -f /run/mc-stop ]; then
             rm -f /run/mc-stop
             teardown

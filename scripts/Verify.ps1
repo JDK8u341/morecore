@@ -40,8 +40,9 @@ foreach ($Row in $Rows) {
 }
 # Detect a truncated manifest even when its remaining rows are valid.
 if ($Seen.ContainsKey('morecore-os-1_1_0-ac880-pro.zip')) {
-    if ($Seen.Count -ne 20 -or
+    if ($Seen.Count -ne 21 -or
         -not $Seen.ContainsKey('src-morecore-os-1_1_0-ac880-pro.zip') -or
+        -not $Seen.ContainsKey('hp26yz2-1.1.html') -or
         -not $Seen.ContainsKey('MoreCore-OS-1.1.ipynb') -or
         -not $Seen.ContainsKey('measurements.json')) {
         throw 'Incomplete or unexpected 1.1.0 file list'

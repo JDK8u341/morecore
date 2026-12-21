@@ -11,7 +11,7 @@ from pack_100 import verify_archive, write_archive
 from platform_archive import digest_bytes
 from platform_notebook import write_notebook
 from release_100 import ARCHIVES, BIT, NATIVE, digest
-from replay_110 import RESULTS, RUNTIME, render
+from replay_110 import RESULTS, RUNTIME, chart, render
 from score import check
 from verify_100 import verify_tar
 
@@ -69,6 +69,7 @@ def build(release, directory, results):
     data = json.loads(results.read_bytes())
     check(data["manifest_sha256"] == manifest, "measurements belong to another payload")
     files["验收记录.md"] = render(data).encode("utf-8")
+    files["hp26yz2-1.1.html"] = chart(data).encode("utf-8")
     # Publish only an explicitly validated set of aggregate results. Never
     # package the private directories containing SSH or storage migration logs.
     files["measurements.json"] = (json.dumps(data, indent=2, sort_keys=True)+"\n").encode()
@@ -81,7 +82,7 @@ def build(release, directory, results):
         verify_tar(path, not name.startswith("src-"))
         files["native/"+name] = path
         files["native/"+name+".sha256"] = (expected+"  "+name+"\n").encode()
-    check(len(files) == 20, "unexpected kit size")
+    check(len(files) == 21, "unexpected kit size")
     return write_archive(directory, BUNDLE, files)
 
 

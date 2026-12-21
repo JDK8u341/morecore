@@ -20,6 +20,8 @@ df -h / /persist /root /run /tmp /dev/shm
 | 临时编译文件与共享内存 | `/tmp` 和 `/dev/shm` 各自上限 32 MiB，重启清空。较大的构建放在持久目录，或自行挂载合适大小的临时内存盘并在停机前卸载 |
 | 本次启动状态 | `/run` 上限 8 MiB，`/var/run` 指向它。`/dev`、`/proc` 和 `/sys` 随内核重建 |
 
+PS 控制台和 Notebook 的命令历史只写到 `/run/mc-console.history`，随重启清空。交互式 SSH 仍使用用户自己的 `~/.ash_history`。BusyBox 对命令历史有条数限制，需要长期保留的命令请写成脚本。
+
 基础系统放在 RAM，OverlayFS 把改动写入 ext4。修改过的文件会覆盖以后镜像的同名文件，删除记录也会保留。慎改 `/bin`、`/sbin` 和启动脚本。默认 DNS 文件是指向 `/run/resolv.conf` 的符号链接，由 DHCP 更新。需要固定 DNS 时用普通文件替换这个链接。SSH 登录公钥由 PS 在开机时下发。独立模式 `local` 与 `local-morecore` 没有 PS 块设备，使用易失内存根。
 
 ## 准备运行包
@@ -97,4 +99,4 @@ export PATH=/persist/morecore-native-cxx-14.3.0-pgo/bin:$PATH
 gcc -dumpmachine
 ```
 
-完整包另含可选 tune 编译器、两套原生开发包源码、`src-morecore-os-1_1_0-ac880-pro.zip` 和实测记录。运行包内的 `docs/PLATFORM.md` 说明控制与恢复，源码包的 `docs/PORTING.md` 说明离线重建、QEMU 验证与更换板型。软件复建需兼容的交叉工具链，重新综合还需要厂商 IP、MIG 和 Vivado。
+完整包另含可选 tune 编译器、两套原生开发包源码、`src-morecore-os-1_1_0-ac880-pro.zip` 和实测记录。用浏览器打开包内的 `hp26yz2-1.1.html` 可以离线逐轮查看。运行包内的 `docs/PLATFORM.md` 说明控制与恢复，源码包的 `docs/PORTING.md` 说明离线重建、QEMU 验证与更换板型。软件复建需兼容的交叉工具链，重新综合还需要厂商 IP、MIG 和 Vivado。

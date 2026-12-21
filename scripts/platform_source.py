@@ -28,7 +28,7 @@ other = {"sw/init", "sw/mc-dhcp", "sw/mc-init", "sw/mc-root", "sw/mc-poweroff", 
          "sw/mc_defconfig", "sw/platform_defconfig", "sw/rtc_defconfig", "sw/dhry/BSD-2-Clause",
          "scripts/mc-gcc", "board/platform/Makefile", "examples/board-build/mc-make",
          "assets/short-report.html", "docs/hp26yz2-short.html",
-         "assets/applications-1.0.html", "docs/hp26yz2-1.0.html",
+         "assets/applications-1.0.html", "docs/hp26yz2-1.0.html", "assets/storage-1.1.html",
          "docs/measurements/hp26yz2-1.0.0/SHA256SUMS",
          "examples/board-build/inputs.sha256", "examples/board-build/native.mak"}
 

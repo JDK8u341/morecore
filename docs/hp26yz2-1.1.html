@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>MoreCore OS 1.1.0 · AC880 Pro 实板记录</title>
+<style>
+:root {
+  color-scheme:light dark; --paper:#f8f9f9; --ink:#112639; --sub:#475d70; --rule:#ccd6db;
+  --root:#00766c; --data:#3265af; --soft:#e3eaee; --accent:#b85312;
+  font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums;
+  background:var(--paper); color:var(--ink);
+}
+@media (prefers-color-scheme:dark) {
+  :root {--paper:#0e1925;--ink:#eef6fc;--sub:#abc1d4;--rule:#354959;--root:#45d7bd;--data:#82b5ff;--soft:#233849;--accent:#ffc27a}
+}
+* {box-sizing:border-box}
+body {margin:auto;max-width:1024px;padding:clamp(14px,4vw,46px)}
+header,.row,.brand {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header {padding-bottom:24px;border-bottom:2px solid var(--ink)}
+.brand {font-size:1.2rem;letter-spacing:-.03em;font-weight:650}
+.brand svg {width:42px;height:42px}
+small,.sub,footer,p {color:var(--sub)}
+small,footer,.sub {font-size:.86rem}
+h1,h2,h3,p,figure {margin:0}
+h1 {font-size:clamp(1.8rem,4vw,2.8rem);line-height:1.25;letter-spacing:-.035em;margin:30px 0 12px}
+h2 {font-size:1.35rem;font-weight:650;letter-spacing:-.02em}
+h3 {font-size:1rem;font-weight:600}
+section,footer {border-top:1px solid var(--rule);margin-top:28px;padding-top:24px}
+section>p,.row+p,figure {margin-top:10px}
+strong {font-weight:600;color:var(--ink)}
+.grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px}
+.grid>figure {min-width:0}
+.summary {font-size:1.18rem;max-width:48em;margin-bottom:22px}
+code,.num {font: .96em ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.io {position:relative;display:grid;grid-template-columns:5em 1fr 4.1em;gap:10px;align-items:center;margin-top:10px}
+.track {background:var(--soft);height:14px}
+.bar {display:block;height:100%;background:currentColor}
+.main {color:var(--root)}
+.direct {color:var(--data)}
+output {font-variant-numeric:tabular-nums}
+select {appearance:auto;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font:inherit;padding:7px 10px;border-radius:5px;min-height:44px}
+label {display:flex;align-items:center;gap:10px;color:var(--sub)}
+figure>p {font-size:.92rem;margin-top:10px}
+table {width:100%;border-collapse:collapse;margin-top:12px}
+td,th {padding:8px 4px;text-align:right;border-bottom:1px solid var(--rule);font-weight:400}
+td:first-child,th:first-child {text-align:left}
+thead,caption {color:var(--sub);font-size:.9rem}
+caption {text-align:left;margin-top:12px}
+tfoot td {font-weight:600;color:var(--root)}
+.summary strong {color:var(--root)}
+details {margin-top:16px}
+summary {color:var(--data);padding:8px 0;min-height:42px;cursor:pointer}
+#boots {display:flex;gap:clamp(8px,2vw,24px);margin-top:14px}
+.batch {flex:1;min-width:0}
+.batch h3 {color:var(--sub);font-size:.85rem;text-align:center;margin-bottom:4px}
+.plot {height:156px;display:flex;align-items:stretch;gap:clamp(3px,.8vw,9px);border-bottom:1px solid var(--rule)}
+.col {flex:1;display:flex;flex-direction:column;justify-content:flex-end;text-align:center;font-size:.8rem;min-width:0}
+.col span {font-size:clamp(.7rem,1.4vw,.87rem);padding-bottom:4px}
+.col i {background:var(--root)}
+.col.peak i {background:var(--accent)}
+.col.peak {color:var(--accent);font-weight:600}
+.tally {color:var(--root);font-weight:600}
+.note {font-size:.87rem;margin:14px 0 0}
+.compact {font-size:.9rem}
+footer>div {margin-top:12px}
+@media(max-width:800px) {
+ #boots {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .grid {grid-template-columns:1fr;gap:12px}
+ .plot {height:114px}
+}
+@media(max-width:520px) {
+ h2 {font-size:1.16rem}
+ .summary {font-size:1.05rem}
+ table {font-size:.87rem}
+ .compact {font-size:.8rem}
+ .io {gap:6px}
+ td,th {padding:8px 1px}
+ #boots {display:block}
+ .batch {margin-top:14px}
+ .col span {font-size:.85rem}
+}
+@media print {
+ :root {color-scheme:light;--paper:#fff;--ink:#12293a;--sub:#3a5265;--rule:#bdcbd3;--root:#00685a;--data:#204c91;--accent:#9f4d00}
+ body {padding:0;font-size:11pt;print-color-adjust:exact}
+ figure,section {break-inside:avoid}
+}
+</style>
+<header>
+ <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="320" height="320" role="img">
+  <title>MoreCore OS</title>
+  <rect width="20" height="20" rx="4.5" fill="#0B192C"/>
+  <path fill="#28D6BF" d="M5 4h10v1h-10zM4 5h12v1h-12zM3 6h2v1h-2zM15 6h2v1h-2zM2 7h2v1h-2zM2 8h2v1h-2zM2 9h2v1h-2zM2 10h2v1h-2zM2 11h2v1h-2zM2 12h2v1h-2zM3 13h2v1h-2zM15 13h2v1h-2zM4 14h12v1h-12zM5 15h10v1h-10z"/>
+  <path fill="#78B9FF" d="M6 7h2v1h-2zM12 7h2v1h-2zM6 8h3v1h-3zM11 8h3v1h-3zM6 9h8v1h-8zM6 10h2v1h-2zM9 10h2v1h-2zM12 10h2v1h-2zM6 11h2v1h-2zM12 11h2v1h-2zM6 12h2v1h-2zM12 12h2v1h-2z"/>
+  <path fill="#FFB94D" d="M16 9h2v1h-2zM16 10h2v1h-2z"/>
+</svg> MoreCore OS 1.1.0</div>
+ <small>AC880 Pro　/　hp26yz2　/　实板验收</small>
+</header>
+<main>
+ <h1>持久化根目录的实际开销</h1>
+ <p class="summary" id="lead"></p>
+ <p class="sub">PL 独立运行 26 核 RV32IMAFD 和 Linux 6.6.76，时钟节拍 25 Hz。PYNQ 管理启动，提供 512 MiB 普通扩展、64 MiB 连续内存池和 SD 块设备。</p>
+ <noscript>请在本地启用 JavaScript，或查看完整包内的验收记录。</noscript>
+ <section>
+  <div class="row">
+   <h2>根目录与直挂目录的吞吐</h2>
+   <label>对照样本<select id="pair"><option value="-1">六轮中位数</option></select></label>
+  </div>
+  <p>两条路径共用一块 1,536 MiB 的 ext4 盘。<code>/</code> 经 OverlayFS 写入，<code>/persist</code> 直接写入数据目录。</p>
+  <div id="bars" class="grid" aria-live="polite"></div>
+  <p class="note">两条路径轮流先测。PL 以 O_DIRECT 读写 8 MiB，块长 128 KiB。写入计入 fdatasync，回读检查内容。PS 开启缓存，结果包含缓存效果。</p>
+ </section>
+ <section>
+  <div class="row"><h2>在 PL 上构建 Lua 5.4.8</h2><small>三轮计时，单位为秒</small></div>
+  <p>从 <code>/persist</code> 运行 PGO GCC 14.3.0，在 <code>/opt</code> 编译 34 个 C 文件。使用 <code>-O2</code> 和 <code>make -j3</code>，大文件优先，编译缓存关闭。三轮成品均在重启后重新校验并执行。</p>
+  <table id="lua">
+   <thead><tr><th scope="col">轮次</th><th scope="col">全量</th><th scope="col">改单文件</th><th scope="col">无改动</th></tr></thead>
+   <tbody></tbody><tfoot></tfoot>
+  </table>
+  <details>
+   <summary>查看与 1.0 的小程序对照</summary>
+   <p class="sub">相同板卡和内存配置，各跑三轮取中位数。两次启动时的系统缓存未强制统一。1.0 的 Lua 测试使用内存盘，因此这里仅列相同工作目录的小程序对照。</p>
+   <table id="baseline" class="compact"><thead><tr><th scope="col">用时，秒</th><th scope="col">1.0</th><th scope="col">1.1</th></tr></thead><tbody></tbody></table>
+  </details>
+ </section>
+ <section>
+  <div class="row"><h2>正常停机、检查与重启</h2><span class="tally">20 / 20 通过</span></div>
+  <p id="restart"></p>
+  <figure><figcaption class="sub">每轮用时，单位为秒。各组使用相同刻度，起点为零。</figcaption><div id="boots"></div></figure>
+  <p class="note">每次停机后确认归还内存，离线只读检查 ext4，重启检查授时、SSH 身份、7 个持久路径、3 个易失路径和随机样本。最慢一轮用橙色标出。</p>
+  <details>
+   <summary>查看分段压力测试与范围</summary>
+   <table id="stress" class="compact"><thead><tr><th scope="col">阶段</th><th scope="col">轮数</th><th scope="col">累计活动秒数</th></tr></thead><tbody></tbody></table>
+   <p class="note">私网和局域网同时运行，时长不能相加。写满恢复用隔离测试盘，中断恢复用模拟器。未进行实板突然掉电或连续 24 小时测试。</p>
+  </details>
+ </section>
+</main>
+<footer>
+ <strong>复核数据</strong>
+ <div>本页可离线打开。完整包内保存了同一份 <code>measurements.json</code>。在解压出的源码目录执行 <code>python3 -B scripts/replay_110.py ../measurements.json</code> 可复算结果。</div>
+ <div>运行包清单 SHA-256　<code id="sha"></code></div>
+</footer>
+<script type="application/json" id="samples">{"baseline":[[188,947,637,1421],[190,486,688,1433],[188,477,720,1439]],"bitstream_sha256":"605c23cc210a8246b54e1275f1c470e8f3bf782e7ea9103f47a83212c68cd8b9","blocks_kib":1530248,"current":[[187,978,665,1444],[188,486,714,1468],[189,478,710,1477]],"manifest_sha256":"bad61b77006cd9e0c56af9d901f772c5d3b7bc953f9457130993c8d827e165de","memory_mib":664,"native_us":[[1457553749,51711710,622208],[1457330227,51597083,608965],[1452215998,51367437,613417]],"paired":[[688,1454,723,1442],[682,1452,709,1429],[656,1441,698,1438],[707,1455,691,1420],[708,1461,701,1443],[691,1448,701,1415]],"stages_us":{"compute":[3390000,3310000,3400000,3470000,3340000,3480000,3440000,3320000,3510000,3350000,3330000,3400000,3340000,3380000,3370000,3380000,3380000,3320000,3400000,3350000,3290000,3420000,3360000,3270000,3390000,3390000,3340000,3430000,3430000,3320000,3270000,3380000,3420000,3370000,3410000,3380000,3420000,3390000,3410000,3260000,3430000,3410000,3300000,3370000,3420000,3360000,3380000,3460000,3440000,3260000,3410000,3410000,3310000,3350000,3400000,3320000,3240000,3470000,3350000,3340000,3300000,3480000,3430000,3360000,3410000,3380000,3260000,3430000,3370000,3320000,3380000,3390000,3320000,3400000,3350000,3350000,3510000,3380000,3380000,3330000,3450000,3310000,3320000,3330000,3410000,3290000,3370000,3350000,3290000,3420000,3410000,3330000,3350000,3340000,3320000,3420000,3370000,3320000,3290000,3420000,3360000,3250000,3460000,3450000,3360000,3350000,3440000,3370000,3290000,3420000,3480000,3310000,3430000,3410000,3400000,3370000,3460000,3340000,3240000,3440000,3390000,3350000,3400000,3390000,3370000,3300000,3360000,3340000,3300000,3410000,3430000,3370000,3410000,3380000,3290000,3410000,3370000,3280000,3320000,3390000,3380000,3280000,3400000,3450000,3330000,3410000,3390000,3350000,3450000,3410000,3380000,3290000,3400000,3370000,3330000,3450000,3490000,3360000,3280000,3420000,3360000,3310000,3480000,3400000,3290000,3350000,3340000,3420000,3400000,3350000,3390000,3420000,3430000,3340000,3400000,3350000,3330000,3440000],"group1":[43129000,42127000,49085000,40474000,40383000],"group2":[40647000,40625000,40515000,40469000,40601000],"group3":[40665000,40415000,40374000,40453000,40647000],"group4":[40450000,40447000,40685000,40538000,40673000],"lan":[5569000,4973000,4665000,4668000,6773000,6680000,6675000,5393000,11677000,6814000,6768000,5529000,11566000,5951000,6365000,6768000,6178000,6118000,6263000,6603000,5485000,6052000,6760000,6567000,6782000,8246000,6469000,9401000,6338000,5424000,7907000,6436000,7077000,6760000,5984000,6300000,6586000,6362000,5972000,6178000,6578000,6770000,6130000,8034000,11515000,9230000,7061000,6917000,6371000,6271000,6719000,5370000,8448000,6376000,6647000,6455000,7102000,6606000,5463000,8186000,6525000,6252000,6679000,6473000,6481000,6127000,6515000,6474000,7821000,7333000,8421000,6356000,5474000,6080000,6497000,5196000,4452000,4518000,4464000,4441000,4594000,4507000,4544000,4752000,4627000,4511000,4526000,4470000,4765000,5436000,4591000,4517000,4525000,4504000,4627000,4463000],"memory":[43830000,43090000,43330000,43640000,43830000,43420000,43490000,43870000,44030000,43350000,43170000,43830000,43550000,43600000],"private":[1766449,2747849,1977025,1471252,1634563,1765509,2650797,1881089,1474518,1652500,1666792,1622985,1457091,1657174,1895457,1511788,1843363,2696088,1675328,1596010,2336804,2702717,1444192,1496831,1520763,2355041,2444487,1511734,1627941,1543061,1600928,1494301,1481590,1653726,1899987,1498600,1952318,2776466,1513501,1604241,2852183,1822098,1556766,1614035,1894305,3075984,1589829,1595010,1708067,2387968,1527024,1583886,1845480,3241886,1476292,1583426,1477428,2613362,2217928,1523217,1819863,2919528,1634756,1504847,1544894,2400828,2675345,1509165,1483962,1504563,1481171,1583804,1657151,2945169,2025775,1569509,1620566,1748890,2827372,1734353,1594699,2358909,2633989,1498768,1541519,1495314,2202102,2705249,1525691,1567882,2273134,2412060,1982560,1562653,1578484,1828744,2866591,1678336,1537637,1561845,2234856,2481397,1628117,1502095,1555012,1924584,2971907,1485584,1621798,1551066,1592053,1595885,1593413,2330287,2842736,1727294,1547760,1584984,2133678,2733448,1653846,1743822,2274227,2598804,1559765,1665133,1738737,2567325,2255395,1462967,1586737,1615675,2550590,2133146,1463000,1573999,1871252,3221578,1554886,1534418,1601747,2185085,2846215,1481610,1562816,1676000,2677826,2167452,1621035,1613252,2347487,1562764,1641271,1766251,2867629,1657419,1518221,1641765,2068217,3016647,1580564,1703559,2464384,2416606,1595429,1610889,1758240,2982638,1655330,1557613,2448111,2710081,1860238,1616549,1550611,1623723,1790921,1509022,1724528,2771104,1555068,1562904,2184607,2584265,2752835,1593825,1546784,1615913,1678789,2559078,1575477,1685355,1977847,2569901,1959922,1560554,1656907,2105896,3026790,1603348,1764464,3027000,1677509,1527272,1638814,2148756,3072658,1558479,1585849,1582583,1574240,1628389,1807646,2470623,2412025,1923501,1490930,1662044,2075869,2935997,1591919,1686723,2792991,2215659,1508930,1657412,1956166,2838878,1613256,1592980,2378136,2709690,1532304,1579814,1561619,2467327,2579460,1522303,1612581,1609294,1530964,1601802,1776692,2539339,2847543,1571086,1554724,1561520,2313735,2590712,1548544,1807519,3238686,1640052,1588075,1602612,2304224,2772939,1593889,1598868,2599971,2112987,1530426,1569244,1776279,2648364,1924966,1518856,1612306,2077421,1590438,1626207,1770145,2787467,1921849,1508720,1662593,2326077,2769863,1521663,1738142,2712069,2691763,1489154,1560166,1612474,2484755,2785670,1531928,1638826,1570455,2194839,2648057,1573309,1589291,1792423,2765954,2048595,1615736,1642323,1599660,1608692,1587079,2656840,2210266,1544123,1606821,2028805,2770738,1680878,1588543]},"version":"1.1.0"}</script>
+<script>
+"use strict";
+(() => {
+  const el = id => document.getElementById(id);
+  const data = JSON.parse(el("samples").textContent);
+  const stages = data.stages_us;
+  const seconds = n => n / 1e6;
+  function median(values) {
+    const a = [...values].sort((x, y) => x-y);
+    return (a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2;
+  }
+  const middle = rows => rows[0].map((_, i) => median(rows.map(row => row[i])));
+  const native = data.native_us.map(row => row.map(seconds));
+  const med = middle(native);
+  const rows = data.paired.map(row => row.map(v => v/100));
+  const rate = middle(rows);
+  const clock = n => Math.floor(n/60)+" 分 "+(n%60).toFixed(2).padStart(5,"0")+" 秒";
+  function put(host, tag, text, css) {
+    const x = document.createElement(tag);
+    if (text !== null) x.textContent = text;
+    if (css) x.className = css;
+    host.append(x);
+    return x;
+  }
+  function tabulate(selector, values) {
+    const parent = document.querySelector(selector);
+    for (const [title,...cells] of values) {
+      const tr = put(parent, "tr", null);
+      put(tr,"th",title).scope = "row";
+      for (const v of cells) put(tr,"td",v);
+    }
+  }
+  const lead = el("lead");
+  lead.append("在持久化根目录里，全量编译 Lua 的中位用时为 ");
+  put(lead,"strong",clock(med[0]));
+  lead.append("。与直挂目录相比，根目录的写入吞吐中位数");
+  function delta(a,b) {
+    const change = 100*(a/b-1);
+    if (Math.abs(change) < 0.05) return "持平";
+    return (change > 0 ? "高 " : "低 ")+Math.abs(change).toFixed(1)+"%";
+  }
+  put(lead,"strong",delta(rate[2],rate[0]));
+  lead.append("，回读吞吐中位数");
+  put(lead,"strong",delta(rate[3],rate[1]));
+  lead.append("。");
+  const pick = el("pair");
+  rows.forEach((_,i) => pick.add(new Option("第 "+(i+1)+" 轮",String(i))));
+  const ceiling = Math.ceil(Math.max(...rows.flat())/2)*2;
+  function showPair() {
+    const n = Number(pick.value);
+    const v = n < 0 ? rate : rows[n];
+    const grid = el("bars");
+    grid.replaceChildren();
+    ["写入与同步","回读"].forEach((title,i) => {
+      const fig = put(grid,"figure",null);
+      const cap = put(fig,"figcaption",null,"row");
+      put(cap,"h3",title);
+      put(cap,"small","MiB/s");
+      for (const [name,k,style] of [["/",2,"main"],["/persist",0,"direct"]]) {
+        const line = put(fig,"div",null,"io "+style);
+        put(line,"code",name);
+        const bar = put(put(line,"div",null,"track"),"span",null,"bar");
+        bar.style.width = (v[i+k]*100/ceiling)+"%";
+        put(line,"output",v[i+k].toFixed(n < 0 ? 3 : 2));
+      }
+    });
+  }
+  pick.addEventListener("change",showPair);
+  showPair();
+  tabulate("#lua tbody",native.map((r,i) => [String(i+1),...r.map(n => n.toFixed(3))]));
+  tabulate("#lua tfoot",[["中位数",...med.map(n => n.toFixed(3))]]);
+  const base = [data.baseline,data.current].map(middle);
+  tabulate("#baseline tbody",["启动 64 次 BusyBox","在 /tmp 编译静态 C 程序"].map(
+    (label,i) => [label,...base.map(r => (r[i]/100).toFixed(2))]));
+  const groups = [1,2,3,4].map(i => stages["group"+i].map(seconds));
+  const boots = groups.flat();
+  const peak = Math.max(...boots);
+  const scale = Math.ceil(peak/5)*5;
+  el("restart").textContent = "每轮中位用时 "+median(boots).toFixed(2)+" 秒，最快 "+
+    Math.min(...boots).toFixed(2)+" 秒，最慢 "+peak.toFixed(2)+" 秒。";
+  groups.forEach((group,g) => {
+    const batch = put(el("boots"),"div",null,"batch");
+    put(batch,"h3","第 "+(g+1)+" 组");
+    const plot = put(batch,"div",null,"plot");
+    group.forEach((time,i) => {
+      const col = put(plot,"div",null,"col"+(time === peak ? " peak" : ""));
+      col.setAttribute("role","img");
+      col.setAttribute("aria-label","第 "+(i+1)+" 轮 "+time.toFixed(3)+" 秒");
+      put(col,"span",time.toFixed(1));
+      put(col,"i",null).style.height = (time*80/scale)+"%";
+    });
+  });
+  const labels = {compute:"计算",memory:"内存与存储",private:"PS 私网",lan:"局域网 SSH"};
+  tabulate("#stress tbody",Object.entries(labels).map(([k,title]) =>
+    [title,stages[k].length,seconds(stages[k].reduce((a,b) => a+b,0)).toFixed(2)]));
+  el("sha").textContent = data.manifest_sha256;
+})();
+</script>
+</html>
